@@ -1,0 +1,21 @@
+<resources>
+    <string name="app_name">Retime</string>
+    <string name="nav_studio">Studio</string>
+    <string name="nav_exports">Exports</string>
+    <string name="studio_empty_title">Pick a video to convert its frame rate</string>
+    <string name="studio_empty_body">Convert 24, 30, or 60 FPS clips to any target frame rate up to 240 FPS. Runs locally on the phone GPU with hardware codecs.</string>
+    <string name="action_pick_video">Pick video</string>
+    <string name="action_change_video">Replace clip</string>
+    <string name="action_scan_cuts">Scan cuts</string>
+    <string name="action_preview_sample">Preview 2s</string>
+    <string name="action_render_video">Render video</string>
+    <string name="action_cancel_render">Cancel</string>
+    <string name="action_watch">Watch</string>
+    <string name="action_share">Share</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_settings">Appearance and cache</string>
+    <string name="exports_empty_title">No exported videos yet</string>
+    <string name="exports_empty_body">Finished renders appear here and save straight to your Movies/Retime gallery folder.</string>
+    <string name="notif_channel_name">Video rendering</string>
+    <string name="notif_channel_desc">Shows frame progress while converting a video in the background.</string>
+</resources>

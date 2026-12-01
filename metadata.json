@@ -1,0 +1,6 @@
+{
+  "name": "Retime",
+  "description": "On-device video frame rate interpolator with split preview, clip trimming, scene-cut detection, and background gallery export.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

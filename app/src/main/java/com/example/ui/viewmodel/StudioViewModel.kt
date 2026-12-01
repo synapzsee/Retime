@@ -1,0 +1,416 @@
+package com.example.ui.viewmodel
+
+import android.app.Application
+import android.net.Uri
+import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import com.example.data.preferences.UserPreferencesRepository
+import com.example.data.repository.ExportRepository
+import com.example.engine.GpuFrameInterpolator
+import com.example.engine.VideoInspector
+import com.example.model.InterpolationConfig
+import com.example.model.ModelProfile
+import com.example.model.PreviewViewMode
+import com.example.model.RenderProgressState
+import com.example.model.ResolutionPreset
+import com.example.model.ThemeMode
+import com.example.model.VideoMetadata
+import com.example.service.InterpolationForegroundService
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.io.File
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+data class StudioUiState(
+    val isLoadingMetadata: Boolean = false,
+    val loadError: String? = null,
+    val metadata: VideoMetadata? = null,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = 0L,
+    val playheadMs: Long = 0L,
+    val isPlaying: Boolean = false,
+    val splitFraction: Float = 0.5f,
+    val viewMode: PreviewViewMode = PreviewViewMode.SPLIT,
+    val targetFps: Float = 60f,
+    val modelProfile: ModelProfile = ModelProfile.V4_25_STUDIO,
+    val halfResFlow: Boolean = false,
+    val sceneCutEnabled: Boolean = true,
+    val sceneCutThreshold: Float = 0.28f,
+    val resolutionPreset: ResolutionPreset = ResolutionPreset.SOURCE,
+    val bitrateMbps: Int = 16,
+    val preserveAudio: Boolean = true,
+    val isScanningCuts: Boolean = false,
+    val scanProgress: Float = 0f,
+    val detectedCutsMs: List<Long> = emptyList(),
+    val hasScannedCuts: Boolean = false,
+    val isGeneratingPreview: Boolean = false,
+    val previewClipUri: Uri? = null,
+    val previewWindowStartMs: Long = 0L,
+    val previewWindowEndMs: Long = 0L,
+    val previewError: String? = null,
+    val cacheSizeBytes: Long = 0L,
+) {
+    val activeConfig: InterpolationConfig?
+        get() {
+            val meta = metadata ?: return null
+            return InterpolationConfig(
+                sourceUri = meta.uri,
+                title = meta.displayName,
+                sourceWidth = meta.width,
+                sourceHeight = meta.height,
+                rotationDegrees = meta.rotationDegrees,
+                sourceFps = meta.sourceFps,
+                hasAudio = meta.hasAudio,
+                trimStartMs = trimStartMs,
+                trimEndMs = trimEndMs,
+                targetFps = targetFps,
+                modelProfile = modelProfile,
+                halfResFlow = halfResFlow,
+                sceneCutEnabled = sceneCutEnabled,
+                sceneCutThreshold = sceneCutThreshold,
+                resolutionPreset = resolutionPreset,
+                bitrateMbps = bitrateMbps,
+                preserveAudio = preserveAudio,
+            )
+        }
+}
+
+class StudioViewModel(
+    private val application: Application,
+    private val exportRepository: ExportRepository,
+    private val preferencesRepository: UserPreferencesRepository,
+    private val gpuInterpolator: GpuFrameInterpolator,
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(
+        StudioUiState(cacheSizeBytes = exportRepository.previewCacheSizeBytes())
+    )
+    val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
+
+    val renderState: StateFlow<RenderProgressState> = exportRepository.renderState
+
+    val themeMode: StateFlow<ThemeMode> = preferencesRepository.themeMode.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = ThemeMode.SYSTEM,
+    )
+
+    private var scanJob: Job? = null
+    private var previewJob: Job? = null
+
+    fun loadVideo(uri: Uri) {
+        scanJob?.cancel()
+        previewJob?.cancel()
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isLoadingMetadata = true,
+                    loadError = null,
+                    isPlaying = false,
+                    previewClipUri = null,
+                    previewError = null,
+                    detectedCutsMs = emptyList(),
+                    hasScannedCuts = false,
+                )
+            }
+            runCatching {
+                VideoInspector.extractMetadata(application, uri)
+            }.onSuccess { meta ->
+                val defaultTarget = when {
+                    meta.sourceFps < 31f -> 60f
+                    meta.sourceFps < 61f -> 120f
+                    else -> (meta.sourceFps * 2f).coerceAtMost(240f)
+                }
+                val isHighRes = min(meta.width, meta.height) >= 1080
+                _uiState.update {
+                    it.copy(
+                        isLoadingMetadata = false,
+                        metadata = meta,
+                        trimStartMs = 0L,
+                        trimEndMs = meta.durationMs,
+                        playheadMs = 0L,
+                        targetFps = defaultTarget.roundToInt().toFloat(),
+                        halfResFlow = isHighRes,
+                        preserveAudio = meta.hasAudio,
+                        isPlaying = true,
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isLoadingMetadata = false,
+                        loadError = err.message ?: "Could not read this video file.",
+                    )
+                }
+            }
+        }
+    }
+
+    fun updateTrim(startMs: Long, endMs: Long) {
+        val duration = _uiState.value.metadata?.durationMs ?: return
+        val clampedStart = startMs.coerceIn(0L, (duration - 250L).coerceAtLeast(0L))
+        val clampedEnd = endMs.coerceIn((clampedStart + 250L).coerceAtMost(duration), duration)
+        _uiState.update { state ->
+            val nextPlayhead = state.playheadMs.coerceIn(clampedStart, clampedEnd)
+            state.copy(
+                trimStartMs = clampedStart,
+                trimEndMs = clampedEnd,
+                playheadMs = nextPlayhead,
+                previewClipUri = null,
+            )
+        }
+    }
+
+    fun setPlayhead(ms: Long) {
+        _uiState.update { state ->
+            state.copy(playheadMs = ms.coerceIn(state.trimStartMs, state.trimEndMs.coerceAtLeast(state.trimStartMs)))
+        }
+    }
+
+    fun togglePlay() {
+        _uiState.update { it.copy(isPlaying = !it.isPlaying) }
+    }
+
+    fun setPlaying(playing: Boolean) {
+        _uiState.update { it.copy(isPlaying = playing) }
+    }
+
+    fun setSplitFraction(fraction: Float) {
+        _uiState.update { it.copy(splitFraction = fraction.coerceIn(0.05f, 0.95f)) }
+    }
+
+    fun setViewMode(mode: PreviewViewMode) {
+        _uiState.update { it.copy(viewMode = mode) }
+    }
+
+    fun setTargetFps(fps: Float) {
+        _uiState.update {
+            it.copy(
+                targetFps = fps.coerceIn(12f, 240f),
+                previewClipUri = null,
+            )
+        }
+    }
+
+    fun setModelProfile(profile: ModelProfile) {
+        _uiState.update {
+            it.copy(
+                modelProfile = profile,
+                previewClipUri = null,
+            )
+        }
+    }
+
+    fun setHalfResFlow(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                halfResFlow = enabled,
+                previewClipUri = null,
+            )
+        }
+    }
+
+    fun setSceneCutEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(sceneCutEnabled = enabled) }
+    }
+
+    fun setSceneCutThreshold(threshold: Float) {
+        _uiState.update { it.copy(sceneCutThreshold = threshold.coerceIn(0.10f, 0.60f)) }
+    }
+
+    fun setResolutionPreset(preset: ResolutionPreset) {
+        _uiState.update {
+            it.copy(
+                resolutionPreset = preset,
+                previewClipUri = null,
+            )
+        }
+    }
+
+    fun setBitrateMbps(mbps: Int) {
+        _uiState.update { it.copy(bitrateMbps = mbps.coerceIn(4, 60)) }
+    }
+
+    fun setPreserveAudio(preserve: Boolean) {
+        _uiState.update { it.copy(preserveAudio = preserve) }
+    }
+
+    fun scanSceneCuts() {
+        val state = _uiState.value
+        val meta = state.metadata ?: return
+        scanJob?.cancel()
+        scanJob = viewModelScope.launch {
+            _uiState.update {
+                it.copy(isScanningCuts = true, scanProgress = 0f, detectedCutsMs = emptyList())
+            }
+            runCatching {
+                VideoInspector.scanSceneCuts(
+                    context = application,
+                    uri = meta.uri,
+                    startMs = state.trimStartMs,
+                    endMs = state.trimEndMs,
+                    threshold = state.sceneCutThreshold,
+                    onProgress = { prog ->
+                        _uiState.update { it.copy(scanProgress = prog) }
+                    },
+                )
+            }.onSuccess { cuts ->
+                _uiState.update {
+                    it.copy(
+                        isScanningCuts = false,
+                        scanProgress = 1f,
+                        detectedCutsMs = cuts,
+                        hasScannedCuts = true,
+                    )
+                }
+            }.onFailure { err ->
+                if (err !is CancellationException) {
+                    _uiState.update {
+                        it.copy(isScanningCuts = false, scanProgress = 0f)
+                    }
+                }
+            }
+        }
+    }
+
+    fun generateTwoSecondPreview() {
+        val config = _uiState.value.activeConfig ?: return
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            val state = _uiState.value
+            val start = state.playheadMs.coerceIn(state.trimStartMs, (state.trimEndMs - 500L).coerceAtLeast(state.trimStartMs))
+            val end = (start + 2000L).coerceAtMost(state.trimEndMs)
+            val previewDir = File(application.cacheDir, "retime_previews").apply { mkdirs() }
+            val previewFile = File(previewDir, "preview_${System.currentTimeMillis()}.mp4")
+
+            _uiState.update {
+                it.copy(
+                    isGeneratingPreview = true,
+                    previewError = null,
+                    isPlaying = false,
+                )
+            }
+
+            val sampleConfig = config.copy(
+                trimStartMs = start,
+                trimEndMs = end,
+                resolutionPreset = if (config.resolutionPreset == ResolutionPreset.SOURCE &&
+                    min(config.sourceWidth, config.sourceHeight) > 720
+                ) {
+                    ResolutionPreset.P720
+                } else {
+                    config.resolutionPreset
+                },
+                preserveAudio = false,
+            )
+
+            runCatching {
+                gpuInterpolator.interpolate(
+                    config = sampleConfig,
+                    outputFile = previewFile,
+                    isCancelled = { previewJob?.isActive == false },
+                    onProgress = {},
+                )
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        isGeneratingPreview = false,
+                        previewClipUri = previewFile.toUri(),
+                        previewWindowStartMs = start,
+                        previewWindowEndMs = end,
+                        playheadMs = start,
+                        viewMode = PreviewViewMode.SPLIT,
+                        isPlaying = true,
+                        cacheSizeBytes = exportRepository.previewCacheSizeBytes(),
+                    )
+                }
+            }.onFailure { err ->
+                runCatching { previewFile.delete() }
+                if (err !is CancellationException) {
+                    _uiState.update {
+                        it.copy(
+                            isGeneratingPreview = false,
+                            previewError = err.message ?: "Could not render preview clip.",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun clearPreviewSample() {
+        _uiState.update { it.copy(previewClipUri = null, previewError = null) }
+    }
+
+    fun startBackgroundRender() {
+        val config = _uiState.value.activeConfig ?: return
+        val intent = InterpolationForegroundService.startIntent(application, config)
+        ContextCompat.startForegroundService(application, intent)
+    }
+
+    fun cancelRender() {
+        exportRepository.requestCancel()
+        application.startService(InterpolationForegroundService.cancelIntent(application))
+    }
+
+    fun retryWithLowerResolution() {
+        val current = _uiState.value.resolutionPreset
+        val next = when (current) {
+            ResolutionPreset.SOURCE -> ResolutionPreset.P1080
+            ResolutionPreset.P1080 -> ResolutionPreset.P720
+            ResolutionPreset.P720 -> ResolutionPreset.P480
+            ResolutionPreset.P480 -> ResolutionPreset.P480
+        }
+        setResolutionPreset(next)
+        exportRepository.dismissCompletedOrErrorState()
+        startBackgroundRender()
+    }
+
+    fun dismissRenderBanner() {
+        exportRepository.dismissCompletedOrErrorState()
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        viewModelScope.launch {
+            preferencesRepository.setThemeMode(mode)
+        }
+    }
+
+    fun clearCache() {
+        exportRepository.clearPreviewCache()
+        _uiState.update {
+            it.copy(
+                previewClipUri = null,
+                cacheSizeBytes = exportRepository.previewCacheSizeBytes(),
+            )
+        }
+    }
+
+    class Factory(
+        private val application: Application,
+        private val exportRepository: ExportRepository,
+        private val preferencesRepository: UserPreferencesRepository,
+        private val gpuInterpolator: GpuFrameInterpolator,
+    ) : ViewModelProvider.Factory {
+        @Suppress("UNCHECKED_CAST")
+        override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            return StudioViewModel(
+                application = application,
+                exportRepository = exportRepository,
+                preferencesRepository = preferencesRepository,
+                gpuInterpolator = gpuInterpolator,
+            ) as T
+        }
+    }
+}
