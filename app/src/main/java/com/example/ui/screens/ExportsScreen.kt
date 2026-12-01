@@ -62,6 +62,7 @@ fun ExportsScreen(
     renderState: RenderProgressState,
     onCancelRender: () -> Unit,
     onRetryLowerResolution: () -> Unit,
+    onViewErrorLog: (RenderProgressState.Failed) -> Unit,
     onDismissRenderStatus: () -> Unit,
     onWatchRecord: (ExportRecordEntity) -> Unit,
     onShareUri: (Uri) -> Unit,
@@ -227,9 +228,15 @@ fun ExportsScreen(
                                     )
                                     Spacer(Modifier.height(10.dp))
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        FilledTonalButton(
+                                            onClick = { onViewErrorLog(renderState) },
+                                            modifier = Modifier.testTag("view_error_log_button"),
+                                        ) {
+                                            Text("View & copy log")
+                                        }
                                         if (renderState.suggestLowerResolution) {
                                             Button(onClick = onRetryLowerResolution) {
-                                                Text("Retry at lower resolution")
+                                                Text("Lower res")
                                             }
                                         }
                                         TextButton(onClick = onDismissRenderStatus) {

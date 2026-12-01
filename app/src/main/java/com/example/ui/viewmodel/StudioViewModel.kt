@@ -9,8 +9,10 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.ExportRepository
+import com.example.engine.DiagnosticFormatter
 import com.example.engine.GpuFrameInterpolator
 import com.example.engine.VideoInspector
+import com.example.model.AppErrorEvent
 import com.example.model.InterpolationConfig
 import com.example.model.ModelProfile
 import com.example.model.PreviewViewMode
@@ -107,6 +109,7 @@ class StudioViewModel(
     val seekRequests: SharedFlow<Long> = _seekRequests.asSharedFlow()
 
     val renderState: StateFlow<RenderProgressState> = exportRepository.renderState
+    val activeError: StateFlow<AppErrorEvent?> = exportRepository.activeError
 
     val themeMode: StateFlow<ThemeMode> = preferencesRepository.themeMode.stateIn(
         scope = viewModelScope,
@@ -156,12 +159,25 @@ class StudioViewModel(
                     )
                 }
             }.onFailure { err ->
+                val summary = err.message ?: "Could not read this video file."
                 _uiState.update {
                     it.copy(
                         isLoadingMetadata = false,
-                        loadError = err.message ?: "Could not read this video file.",
+                        loadError = summary,
                     )
                 }
+                exportRepository.reportError(
+                    AppErrorEvent(
+                        source = "Video Inspector",
+                        title = "Unable to open video",
+                        summary = summary,
+                        verboseLog = DiagnosticFormatter.formatException(
+                            source = "VideoInspector.extractMetadata",
+                            throwable = err,
+                            extra = mapOf("uri" to uri.toString()),
+                        ),
+                    )
+                )
             }
         }
     }
@@ -308,6 +324,18 @@ class StudioViewModel(
                     _uiState.update {
                         it.copy(isScanningCuts = false, scanProgress = 0f)
                     }
+                    exportRepository.reportError(
+                        AppErrorEvent(
+                            source = "Scene Cut Scan",
+                            title = "Scene scan failed",
+                            summary = err.message ?: "Could not scan frames for scene cuts.",
+                            verboseLog = DiagnosticFormatter.formatException(
+                                source = "VideoInspector.scanSceneCuts",
+                                throwable = err,
+                                config = state.activeConfig,
+                            ),
+                        )
+                    )
                 }
             }
         }
@@ -371,12 +399,25 @@ class StudioViewModel(
             }.onFailure { err ->
                 runCatching { previewFile.delete() }
                 if (err !is CancellationException) {
+                    val summary = err.message ?: "Could not render preview clip."
                     _uiState.update {
                         it.copy(
                             isGeneratingPreview = false,
-                            previewError = err.message ?: "Could not render preview clip.",
+                            previewError = summary,
                         )
                     }
+                    exportRepository.reportError(
+                        AppErrorEvent(
+                            source = "2s Preview Render",
+                            title = "Preview render failed",
+                            summary = summary,
+                            verboseLog = DiagnosticFormatter.formatException(
+                                source = "GpuFrameInterpolator.preview",
+                                throwable = err,
+                                config = sampleConfig,
+                            ),
+                        )
+                    )
                 }
             }
         }
@@ -393,10 +434,26 @@ class StudioViewModel(
         runCatching {
             ContextCompat.startForegroundService(application, intent)
         }.onFailure { err ->
+            val summary = err.message ?: "Unable to launch background render service."
+            val verbose = DiagnosticFormatter.formatException(
+                source = "ContextCompat.startForegroundService",
+                throwable = err,
+                config = config,
+            )
             exportRepository.updateRenderState(
                 RenderProgressState.Failed(
                     title = config.title,
-                    reason = err.message ?: "Unable to launch background render service.",
+                    reason = summary,
+                    verboseLog = verbose,
+                    suggestLowerResolution = false,
+                )
+            )
+            exportRepository.reportError(
+                AppErrorEvent(
+                    source = "Service Launch",
+                    title = "Render start failed: ${config.title}",
+                    summary = summary,
+                    verboseLog = verbose,
                     suggestLowerResolution = false,
                 )
             )
@@ -419,12 +476,52 @@ class StudioViewModel(
             ResolutionPreset.P480 -> ResolutionPreset.P480
         }
         setResolutionPreset(next)
+        exportRepository.dismissActiveError()
         exportRepository.dismissCompletedOrErrorState()
         startBackgroundRender()
     }
 
     fun dismissRenderBanner() {
         exportRepository.dismissCompletedOrErrorState()
+    }
+
+    fun dismissErrorDialog() {
+        exportRepository.dismissActiveError()
+    }
+
+    fun showErrorDetails(failed: RenderProgressState.Failed) {
+        val logText = failed.verboseLog.ifBlank {
+            DiagnosticFormatter.formatMessage(
+                source = "Render Failure",
+                summary = failed.reason,
+                extra = mapOf("title" to failed.title),
+            )
+        }
+        exportRepository.reportError(
+            AppErrorEvent(
+                source = "Background Render",
+                title = "Render failed: ${failed.title}",
+                summary = failed.reason,
+                verboseLog = logText,
+                suggestLowerResolution = failed.suggestLowerResolution,
+            )
+        )
+    }
+
+    fun reportUiError(source: String, title: String, throwable: Throwable) {
+        val summary = throwable.message ?: "Unexpected error."
+        exportRepository.reportError(
+            AppErrorEvent(
+                source = source,
+                title = title,
+                summary = summary,
+                verboseLog = DiagnosticFormatter.formatException(
+                    source = source,
+                    throwable = throwable,
+                    config = _uiState.value.activeConfig,
+                ),
+            )
+        )
     }
 
     fun setThemeMode(mode: ThemeMode) {

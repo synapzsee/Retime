@@ -73,6 +73,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.data.local.ExportRecordEntity
 import com.example.model.RenderProgressState
 import com.example.ui.components.SettingsBottomSheet
+import com.example.ui.components.VerboseErrorDialog
 import com.example.ui.components.VideoPlaybackDialog
 import com.example.ui.screens.ExportsScreen
 import com.example.ui.screens.StudioScreen
@@ -131,6 +132,7 @@ private fun RetimeRootApp(
 
     val studioState by studioViewModel.uiState.collectAsStateWithLifecycle()
     val renderState by studioViewModel.renderState.collectAsStateWithLifecycle()
+    val activeError by studioViewModel.activeError.collectAsStateWithLifecycle()
     val themeMode by studioViewModel.themeMode.collectAsStateWithLifecycle()
     val records by exportsViewModel.records.collectAsStateWithLifecycle()
 
@@ -215,6 +217,12 @@ private fun RetimeRootApp(
         }
         runCatching {
             context.startActivity(Intent.createChooser(shareIntent, "Share interpolated video"))
+        }.onFailure { err ->
+            studioViewModel.reportUiError(
+                source = "Share Sheet",
+                title = "Unable to share video",
+                throwable = err,
+            )
         }
     }
 
@@ -454,6 +462,7 @@ private fun RetimeRootApp(
                                 renderState = renderState,
                                 onCancelRender = studioViewModel::cancelRender,
                                 onRetryLowerResolution = studioViewModel::retryWithLowerResolution,
+                                onViewErrorLog = studioViewModel::showErrorDetails,
                                 onDismissRenderStatus = exportsViewModel::dismissCompletedOrError,
                                 onWatchRecord = { rec ->
                                     playbackRecord = rec
@@ -489,6 +498,19 @@ private fun RetimeRootApp(
             onDismiss = {
                 playbackTarget = null
                 playbackRecord = null
+            },
+        )
+    }
+
+    val currentError = activeError
+    if (currentError != null) {
+        VerboseErrorDialog(
+            error = currentError,
+            onDismiss = studioViewModel::dismissErrorDialog,
+            onRetryLowerResolution = if (currentError.suggestLowerResolution) {
+                studioViewModel::retryWithLowerResolution
+            } else {
+                null
             },
         )
     }

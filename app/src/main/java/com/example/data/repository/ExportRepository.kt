@@ -8,6 +8,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import com.example.data.local.ExportRecordDao
 import com.example.data.local.ExportRecordEntity
+import com.example.model.AppErrorEvent
 import com.example.model.RenderProgressState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -28,10 +29,21 @@ class ExportRepository(
     private val _renderState = MutableStateFlow<RenderProgressState>(RenderProgressState.Idle)
     val renderState: StateFlow<RenderProgressState> = _renderState.asStateFlow()
 
+    private val _activeError = MutableStateFlow<AppErrorEvent?>(null)
+    val activeError: StateFlow<AppErrorEvent?> = _activeError.asStateFlow()
+
     private val cancelRequested = AtomicBoolean(false)
 
     fun updateRenderState(state: RenderProgressState) {
         _renderState.value = state
+    }
+
+    fun reportError(event: AppErrorEvent) {
+        _activeError.value = event
+    }
+
+    fun dismissActiveError() {
+        _activeError.value = null
     }
 
     fun resetCancelFlag() {

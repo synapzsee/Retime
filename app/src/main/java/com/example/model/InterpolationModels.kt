@@ -138,6 +138,16 @@ sealed interface RenderProgressState {
     data class Failed(
         val title: String,
         val reason: String,
+        val verboseLog: String = "",
         val suggestLowerResolution: Boolean = false,
     ) : RenderProgressState
 }
+
+data class AppErrorEvent(
+    val id: Long = System.nanoTime(),
+    val source: String,
+    val title: String,
+    val summary: String,
+    val verboseLog: String,
+    val suggestLowerResolution: Boolean = false,
+)

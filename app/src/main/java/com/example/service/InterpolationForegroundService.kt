@@ -15,7 +15,9 @@ import com.example.MainActivity
 import com.example.R
 import com.example.RetimeApplication
 import com.example.data.local.ExportRecordEntity
+import com.example.engine.DiagnosticFormatter
 import com.example.engine.VideoInspector
+import com.example.model.AppErrorEvent
 import com.example.model.InterpolationConfig
 import com.example.model.ModelProfile
 import com.example.model.RenderProgressState
@@ -76,23 +78,43 @@ class InterpolationForegroundService : Service() {
             indeterminate = true,
         )
 
+        val fgsType = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            else -> 0
+        }
+
         val foregroundStarted = try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-                } else {
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-                }
-                ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotification, fgsType)
+                startForeground(NOTIFICATION_ID, initialNotification, fgsType)
             } else {
                 startForeground(NOTIFICATION_ID, initialNotification)
             }
             true
         } catch (t: Throwable) {
+            val summary = t.message ?: "Android blocked foreground render start."
+            val verbose = DiagnosticFormatter.formatException(
+                source = "ForegroundService.startForeground",
+                throwable = t,
+                config = config,
+                extra = mapOf("fgsType" to "0x${Integer.toHexString(fgsType)}"),
+            )
             repo.updateRenderState(
                 RenderProgressState.Failed(
                     title = config.title,
-                    reason = t.message ?: "Android blocked foreground render start. Please retry.",
+                    reason = summary,
+                    verboseLog = verbose,
+                    suggestLowerResolution = false,
+                )
+            )
+            repo.reportError(
+                AppErrorEvent(
+                    source = "Foreground Service",
+                    title = "Render failed: ${config.title}",
+                    summary = summary,
+                    verboseLog = verbose,
                     suggestLowerResolution = false,
                 )
             )
@@ -183,10 +205,26 @@ class InterpolationForegroundService : Service() {
                 val suggestLower = msg.contains("configure", ignoreCase = true) ||
                     msg.contains("encoder", ignoreCase = true) ||
                     config.resolutionPreset == ResolutionPreset.SOURCE
+                val verbose = DiagnosticFormatter.formatException(
+                    source = "Background Render",
+                    throwable = t,
+                    config = config,
+                    extra = mapOf("fgsType" to "0x${Integer.toHexString(fgsType)}"),
+                )
                 repo.updateRenderState(
                     RenderProgressState.Failed(
                         title = config.title,
                         reason = msg,
+                        verboseLog = verbose,
+                        suggestLowerResolution = suggestLower,
+                    )
+                )
+                repo.reportError(
+                    AppErrorEvent(
+                        source = "Background Render",
+                        title = "Render failed: ${config.title}",
+                        summary = msg,
+                        verboseLog = verbose,
                         suggestLowerResolution = suggestLower,
                     )
                 )
