@@ -45,7 +45,16 @@ class EglVideoSurface(
             "Unable to initialize EGL14."
         }
 
-        val attribList = intArrayOf(
+        val recordableAttribs = intArrayOf(
+            EGL14.EGL_RED_SIZE, 8,
+            EGL14.EGL_GREEN_SIZE, 8,
+            EGL14.EGL_BLUE_SIZE, 8,
+            EGL14.EGL_ALPHA_SIZE, 8,
+            EGL14.EGL_RENDERABLE_TYPE, EGLExt.EGL_OPENGL_ES3_BIT_KHR,
+            EGL_RECORDABLE_ANDROID, 1,
+            EGL14.EGL_NONE,
+        )
+        val fallbackAttribs = intArrayOf(
             EGL14.EGL_RED_SIZE, 8,
             EGL14.EGL_GREEN_SIZE, 8,
             EGL14.EGL_BLUE_SIZE, 8,
@@ -55,8 +64,12 @@ class EglVideoSurface(
         )
         val configs = arrayOfNulls<EGLConfig>(1)
         val numConfigs = IntArray(1)
-        check(EGL14.eglChooseConfig(eglDisplay, attribList, 0, configs, 0, 1, numConfigs, 0)) {
-            "Unable to find RGB8888 ES3 EGLConfig."
+        val picked = EGL14.eglChooseConfig(eglDisplay, recordableAttribs, 0, configs, 0, 1, numConfigs, 0) &&
+            numConfigs[0] > 0 && configs[0] != null
+        if (!picked) {
+            check(EGL14.eglChooseConfig(eglDisplay, fallbackAttribs, 0, configs, 0, 1, numConfigs, 0)) {
+                "Unable to find RGB8888 ES3 EGLConfig."
+            }
         }
         val config = configs[0] ?: error("No EGLConfig returned.")
 
@@ -171,5 +184,9 @@ class EglVideoSurface(
         eglContext = EGL14.EGL_NO_CONTEXT
         eglSurface = EGL14.EGL_NO_SURFACE
         runCatching { frameThread.quitSafely() }
+    }
+
+    companion object {
+        private const val EGL_RECORDABLE_ANDROID = 0x3142
     }
 }

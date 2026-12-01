@@ -76,16 +76,30 @@ class InterpolationForegroundService : Service() {
             indeterminate = true,
         )
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+        val foregroundStarted = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
+                } else {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                }
+                ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotification, fgsType)
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                startForeground(NOTIFICATION_ID, initialNotification)
             }
-            ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotification, fgsType)
-        } else {
-            startForeground(NOTIFICATION_ID, initialNotification)
+            true
+        } catch (t: Throwable) {
+            repo.updateRenderState(
+                RenderProgressState.Failed(
+                    title = config.title,
+                    reason = t.message ?: "Android blocked foreground render start. Please retry.",
+                    suggestLowerResolution = false,
+                )
+            )
+            stopSelf()
+            false
         }
+        if (!foregroundStarted) return
 
         val jobId = UUID.randomUUID().toString()
         val tempDir = File(cacheDir, "retime_render_tmp").apply { mkdirs() }
@@ -124,8 +138,10 @@ class InterpolationForegroundService : Service() {
                                 max = 100,
                                 indeterminate = false,
                             )
-                            val mgr = getSystemService(android.app.NotificationManager::class.java)
-                            mgr?.notify(NOTIFICATION_ID, notif)
+                            runCatching {
+                                val mgr = getSystemService(android.app.NotificationManager::class.java)
+                                mgr?.notify(NOTIFICATION_ID, notif)
+                            }
                         }
                     },
                 )
@@ -176,7 +192,12 @@ class InterpolationForegroundService : Service() {
                 )
             } finally {
                 runCatching { tempFile.delete() }
-                ServiceCompat.stopForeground(this@InterpolationForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                runCatching {
+                    ServiceCompat.stopForeground(
+                        this@InterpolationForegroundService,
+                        ServiceCompat.STOP_FOREGROUND_REMOVE,
+                    )
+                }
                 stopSelf()
             }
         }
@@ -186,7 +207,9 @@ class InterpolationForegroundService : Service() {
         val repo = (application as RetimeApplication).container.exportRepository
         repo.requestCancel()
         activeJob?.cancel()
-        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
         stopSelf(startId)
     }
 
@@ -220,14 +243,18 @@ class InterpolationForegroundService : Service() {
         )
 
         return NotificationCompat.Builder(this, RetimeApplication.RENDER_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setSmallIcon(R.drawable.ic_stat_retime)
             .setContentTitle(title)
             .setContentText(text)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(max, progress, indeterminate)
             .setContentIntent(openIntent)
-            .addAction(0, getString(R.string.action_cancel_render), cancelIntent)
+            .addAction(
+                android.R.drawable.ic_menu_close_clear_cancel,
+                getString(R.string.action_cancel_render),
+                cancelIntent,
+            )
             .build()
     }
 
@@ -241,14 +268,16 @@ class InterpolationForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val notification = NotificationCompat.Builder(this, RetimeApplication.RENDER_CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setSmallIcon(R.drawable.ic_stat_retime)
             .setContentTitle(title)
             .setContentText(text)
             .setAutoCancel(true)
             .setContentIntent(openIntent)
             .build()
-        val mgr = getSystemService(android.app.NotificationManager::class.java)
-        mgr?.notify(COMPLETION_NOTIFICATION_ID, notification)
+        runCatching {
+            val mgr = getSystemService(android.app.NotificationManager::class.java)
+            mgr?.notify(COMPLETION_NOTIFICATION_ID, notification)
+        }
     }
 
     private fun extractConfig(intent: Intent): InterpolationConfig? {

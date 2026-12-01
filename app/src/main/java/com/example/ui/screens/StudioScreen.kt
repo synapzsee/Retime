@@ -50,6 +50,8 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,6 +74,8 @@ import com.example.ui.components.SplitPreviewPlayer
 import com.example.ui.components.TrimTimelineBar
 import com.example.ui.theme.TabularMonoStyle
 import com.example.ui.viewmodel.StudioUiState
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 private val QUICK_FPS_OPTIONS = listOf(24f, 30f, 48f, 50f, 60f, 72f, 90f, 120f)
@@ -79,12 +83,15 @@ private val QUICK_FPS_OPTIONS = listOf(24f, 30f, 48f, 50f, 60f, 72f, 90f, 120f)
 @Composable
 fun StudioScreen(
     uiState: StudioUiState,
+    playheadMsFlow: StateFlow<Long>,
+    seekRequests: SharedFlow<Long>,
     renderState: RenderProgressState,
     onPickVideo: () -> Unit,
     onSplitChange: (Float) -> Unit,
     onViewModeChange: (PreviewViewMode) -> Unit,
     onTogglePlay: () -> Unit,
-    onPlayheadChange: (Long) -> Unit,
+    onPlayheadTick: (Long) -> Unit,
+    onPlayheadScrub: (Long) -> Unit,
     onTrimChange: (Long, Long) -> Unit,
     onScanCuts: () -> Unit,
     onGeneratePreviewSample: () -> Unit,
@@ -142,11 +149,14 @@ fun StudioScreen(
                             PreviewAndTrimSection(
                                 metadata = metadata,
                                 uiState = uiState,
+                                playheadMsFlow = playheadMsFlow,
+                                seekRequests = seekRequests,
                                 onPickVideo = onPickVideo,
                                 onSplitChange = onSplitChange,
                                 onViewModeChange = onViewModeChange,
                                 onTogglePlay = onTogglePlay,
-                                onPlayheadChange = onPlayheadChange,
+                                onPlayheadTick = onPlayheadTick,
+                                onPlayheadScrub = onPlayheadScrub,
                                 onTrimChange = onTrimChange,
                                 onScanCuts = onScanCuts,
                                 onGeneratePreviewSample = onGeneratePreviewSample,
@@ -186,11 +196,14 @@ fun StudioScreen(
                             PreviewAndTrimSection(
                                 metadata = metadata,
                                 uiState = uiState,
+                                playheadMsFlow = playheadMsFlow,
+                                seekRequests = seekRequests,
                                 onPickVideo = onPickVideo,
                                 onSplitChange = onSplitChange,
                                 onViewModeChange = onViewModeChange,
                                 onTogglePlay = onTogglePlay,
-                                onPlayheadChange = onPlayheadChange,
+                                onPlayheadTick = onPlayheadTick,
+                                onPlayheadScrub = onPlayheadScrub,
                                 onTrimChange = onTrimChange,
                                 onScanCuts = onScanCuts,
                                 onGeneratePreviewSample = onGeneratePreviewSample,
@@ -304,11 +317,14 @@ private fun EmptyStudioState(
 private fun PreviewAndTrimSection(
     metadata: VideoMetadata,
     uiState: StudioUiState,
+    playheadMsFlow: StateFlow<Long>,
+    seekRequests: SharedFlow<Long>,
     onPickVideo: () -> Unit,
     onSplitChange: (Float) -> Unit,
     onViewModeChange: (PreviewViewMode) -> Unit,
     onTogglePlay: () -> Unit,
-    onPlayheadChange: (Long) -> Unit,
+    onPlayheadTick: (Long) -> Unit,
+    onPlayheadScrub: (Long) -> Unit,
     onTrimChange: (Long, Long) -> Unit,
     onScanCuts: () -> Unit,
     onGeneratePreviewSample: () -> Unit,
@@ -354,13 +370,13 @@ private fun PreviewAndTrimSection(
         targetFps = uiState.targetFps,
         trimStartMs = uiState.trimStartMs,
         trimEndMs = uiState.trimEndMs,
-        playheadMs = uiState.playheadMs,
         isPlaying = uiState.isPlaying,
         splitFraction = uiState.splitFraction,
         viewMode = uiState.viewMode,
+        seekRequests = seekRequests,
         onSplitChange = onSplitChange,
         onTogglePlay = onTogglePlay,
-        onPlayheadTick = onPlayheadChange,
+        onPlayheadTick = onPlayheadTick,
     )
 
     Spacer(Modifier.height(10.dp))
@@ -389,10 +405,10 @@ private fun PreviewAndTrimSection(
         durationMs = metadata.durationMs,
         trimStartMs = uiState.trimStartMs,
         trimEndMs = uiState.trimEndMs,
-        playheadMs = uiState.playheadMs,
+        playheadMsFlow = playheadMsFlow,
         sceneCutsMs = uiState.detectedCutsMs,
         onTrimChange = onTrimChange,
-        onPlayheadScrub = onPlayheadChange,
+        onPlayheadScrub = onPlayheadScrub,
     )
 
     Spacer(Modifier.height(8.dp))
@@ -412,10 +428,9 @@ private fun PreviewAndTrimSection(
             Icon(
                 imageVector = Icons.Outlined.ContentCut,
                 contentDescription = null,
-                modifier = Modifier
-                    .size(18.dp)
-                    .padding(end = 4.dp),
+                modifier = Modifier.size(18.dp),
             )
+            Spacer(Modifier.width(6.dp))
             Text(
                 if (uiState.isScanningCuts) {
                     "Scanning ${(uiState.scanProgress * 100).roundToInt()}%"
@@ -441,10 +456,9 @@ private fun PreviewAndTrimSection(
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
                 contentDescription = null,
-                modifier = Modifier
-                    .size(18.dp)
-                    .padding(end = 4.dp),
+                modifier = Modifier.size(18.dp),
             )
+            Spacer(Modifier.width(6.dp))
             Text(
                 when {
                     uiState.isGeneratingPreview -> "Rendering 2s..."
@@ -505,7 +519,11 @@ private fun ParameterPanelSection(
     val haptics = LocalHapticFeedback.current
     var showAdvancedEncoder by remember { mutableStateOf(false) }
 
-    val ratio = uiState.targetFps / metadata.sourceFps.coerceAtLeast(1f)
+    var sliderFps by remember(uiState.targetFps) { mutableFloatStateOf(uiState.targetFps) }
+    var sliderCutThreshold by remember(uiState.sceneCutThreshold) { mutableFloatStateOf(uiState.sceneCutThreshold) }
+    var sliderBitrate by remember(uiState.bitrateMbps) { mutableIntStateOf(uiState.bitrateMbps) }
+
+    val ratio = sliderFps / metadata.sourceFps.coerceAtLeast(1f)
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -514,13 +532,13 @@ private fun ParameterPanelSection(
         Column {
             Text("Target frame rate", style = MaterialTheme.typography.titleMedium)
             Text(
-                text = "${VideoInspector.formatFps(metadata.sourceFps)} -> ${VideoInspector.formatFps(uiState.targetFps)} fps (${"%.2f".format(ratio)}x)",
+                text = "${VideoInspector.formatFps(metadata.sourceFps)} -> ${VideoInspector.formatFps(sliderFps)} fps (${"%.2f".format(ratio)}x)",
                 style = TabularMonoStyle,
                 color = MaterialTheme.colorScheme.primary,
             )
         }
         Text(
-            text = "${uiState.targetFps.roundToInt()} fps",
+            text = "${sliderFps.roundToInt()} fps",
             style = MaterialTheme.typography.displaySmall,
             color = MaterialTheme.colorScheme.onSurface,
         )
@@ -535,11 +553,12 @@ private fun ParameterPanelSection(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         QUICK_FPS_OPTIONS.forEach { preset ->
-            val selected = kotlin.math.abs(uiState.targetFps - preset) < 0.5f
+            val selected = kotlin.math.abs(sliderFps - preset) < 0.5f
             FilterChip(
                 selected = selected,
                 onClick = {
                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    sliderFps = preset
                     onTargetFpsChange(preset)
                 },
                 label = { Text("${preset.toInt()}") },
@@ -549,8 +568,9 @@ private fun ParameterPanelSection(
     }
 
     Slider(
-        value = uiState.targetFps,
-        onValueChange = { onTargetFpsChange(it.roundToInt().toFloat()) },
+        value = sliderFps,
+        onValueChange = { sliderFps = it.roundToInt().toFloat() },
+        onValueChangeFinished = { onTargetFpsChange(sliderFps) },
         valueRange = 12f..240f,
         modifier = Modifier
             .fillMaxWidth()
@@ -669,14 +689,15 @@ private fun ParameterPanelSection(
             ) {
                 Text("Cut threshold (luma SAD)", style = MaterialTheme.typography.labelMedium)
                 Text(
-                    text = "${(uiState.sceneCutThreshold * 100).roundToInt()}%",
+                    text = "${(sliderCutThreshold * 100).roundToInt()}%",
                     style = TabularMonoStyle,
                     color = MaterialTheme.colorScheme.tertiary,
                 )
             }
             Slider(
-                value = uiState.sceneCutThreshold,
-                onValueChange = onSceneCutThresholdChange,
+                value = sliderCutThreshold,
+                onValueChange = { sliderCutThreshold = it },
+                onValueChangeFinished = { onSceneCutThresholdChange(sliderCutThreshold) },
                 valueRange = 0.10f..0.60f,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -696,10 +717,9 @@ private fun ParameterPanelSection(
         Icon(
             imageVector = Icons.Outlined.Tune,
             contentDescription = null,
-            modifier = Modifier
-                .size(18.dp)
-                .padding(end = 6.dp),
+            modifier = Modifier.size(18.dp),
         )
+        Spacer(Modifier.width(6.dp))
         Text(if (showAdvancedEncoder) "Hide output encoding options" else "Output resolution, bitrate, and audio")
     }
 
@@ -727,11 +747,12 @@ private fun ParameterPanelSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text("Video bitrate", style = MaterialTheme.typography.labelLarge)
-                Text("${uiState.bitrateMbps} Mbps", style = TabularMonoStyle)
+                Text("$sliderBitrate Mbps", style = TabularMonoStyle)
             }
             Slider(
-                value = uiState.bitrateMbps.toFloat(),
-                onValueChange = { onBitrateChange(it.roundToInt()) },
+                value = sliderBitrate.toFloat(),
+                onValueChange = { sliderBitrate = it.roundToInt() },
+                onValueChangeFinished = { onBitrateChange(sliderBitrate) },
                 valueRange = 4f..50f,
                 modifier = Modifier
                     .fillMaxWidth()
@@ -802,8 +823,9 @@ private fun ParameterPanelSection(
         Icon(
             imageVector = Icons.Outlined.SlowMotionVideo,
             contentDescription = null,
-            modifier = Modifier.padding(end = 8.dp),
+            modifier = Modifier.size(20.dp),
         )
+        Spacer(Modifier.width(8.dp))
         Text(
             if (isRenderBusy) "Render in progress..." else stringResource(R.string.action_render_video)
         )

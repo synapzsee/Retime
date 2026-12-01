@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -196,10 +197,9 @@ fun ExportsScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.Cancel,
                                                 contentDescription = null,
-                                                modifier = Modifier
-                                                    .size(18.dp)
-                                                    .padding(end = 6.dp),
+                                                modifier = Modifier.size(18.dp),
                                             )
+                                            Spacer(Modifier.width(6.dp))
                                             Text(stringResource(R.string.action_cancel_render))
                                         }
                                     }
@@ -386,10 +386,9 @@ private fun ExportHistoryCard(
                     Icon(
                         imageVector = Icons.Rounded.PlayArrow,
                         contentDescription = null,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .padding(end = 4.dp),
+                        modifier = Modifier.size(18.dp),
                     )
+                    Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.action_watch))
                 }
                 OutlinedButton(
@@ -399,10 +398,9 @@ private fun ExportHistoryCard(
                     Icon(
                         imageVector = Icons.Rounded.Share,
                         contentDescription = null,
-                        modifier = Modifier
-                            .size(18.dp)
-                            .padding(end = 4.dp),
+                        modifier = Modifier.size(18.dp),
                     )
+                    Spacer(Modifier.width(4.dp))
                     Text(stringResource(R.string.action_share))
                 }
                 Spacer(Modifier.weight(1f))

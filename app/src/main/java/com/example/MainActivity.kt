@@ -61,7 +61,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
@@ -121,6 +124,7 @@ private fun RetimeRootApp(
     exportsViewModel: ExportsViewModel,
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val navController = rememberNavController()
     val navBackStack by navController.currentBackStackEntryAsState()
     val currentRoute = navBackStack?.destination?.route ?: ROUTE_STUDIO
@@ -134,11 +138,18 @@ private fun RetimeRootApp(
     var showSettings by remember { mutableStateOf(false) }
     var playbackTarget by remember { mutableStateOf<Pair<String, Uri>?>(null) }
     var playbackRecord by remember { mutableStateOf<ExportRecordEntity?>(null) }
+    var pendingRenderAfterPermission by remember { mutableStateOf(false) }
 
     val videoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
         onResult = { uri ->
             if (uri != null) {
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                    )
+                }
                 studioViewModel.loadVideo(uri)
             }
         },
@@ -147,20 +158,39 @@ private fun RetimeRootApp(
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
         onResult = { _ ->
-            studioViewModel.startBackgroundRender()
-            navController.navigate(ROUTE_EXPORTS) {
-                launchSingleTop = true
-            }
+            pendingRenderAfterPermission = true
         },
     )
 
+    LaunchedEffect(pendingRenderAfterPermission, lifecycleOwner) {
+        if (pendingRenderAfterPermission) {
+            lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                if (pendingRenderAfterPermission) {
+                    pendingRenderAfterPermission = false
+                    studioViewModel.startBackgroundRender()
+                    navController.navigate(ROUTE_EXPORTS) {
+                        launchSingleTop = true
+                    }
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(currentRoute, showSettings) {
+        if (currentRoute != ROUTE_STUDIO || showSettings) {
+            studioViewModel.pausePreview()
+        }
+    }
+
     fun launchPickVideo() {
+        studioViewModel.pausePreview()
         videoPickerLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
         )
     }
 
     fun triggerRenderWithPermissionCheck() {
+        studioViewModel.pausePreview()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val granted = ContextCompat.checkSelfPermission(
                 context,
@@ -183,7 +213,9 @@ private fun RetimeRootApp(
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        context.startActivity(Intent.createChooser(shareIntent, "Share interpolated video"))
+        runCatching {
+            context.startActivity(Intent.createChooser(shareIntent, "Share interpolated video"))
+        }
     }
 
     LaunchedEffect(renderState) {
@@ -391,12 +423,15 @@ private fun RetimeRootApp(
                         composable(ROUTE_STUDIO) {
                             StudioScreen(
                                 uiState = studioState,
+                                playheadMsFlow = studioViewModel.playheadMs,
+                                seekRequests = studioViewModel.seekRequests,
                                 renderState = renderState,
                                 onPickVideo = ::launchPickVideo,
                                 onSplitChange = studioViewModel::setSplitFraction,
                                 onViewModeChange = studioViewModel::setViewMode,
                                 onTogglePlay = studioViewModel::togglePlay,
-                                onPlayheadChange = studioViewModel::setPlayhead,
+                                onPlayheadTick = studioViewModel::onPlayheadTick,
+                                onPlayheadScrub = studioViewModel::scrubPlayhead,
                                 onTrimChange = studioViewModel::updateTrim,
                                 onScanCuts = studioViewModel::scanSceneCuts,
                                 onGeneratePreviewSample = studioViewModel::generateTwoSecondPreview,

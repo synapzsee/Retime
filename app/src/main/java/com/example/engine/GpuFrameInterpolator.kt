@@ -9,9 +9,11 @@ import android.media.MediaMuxer
 import com.example.model.InterpolationConfig
 import com.example.model.ResolutionPreset
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.Executors
 import kotlin.math.floor
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -41,17 +43,25 @@ class GpuFrameInterpolator(private val context: Context) {
         outputFile: File,
         isCancelled: () -> Boolean,
         onProgress: (RenderProgressUpdate) -> Unit,
-    ): RenderResult = withContext(Dispatchers.Default) {
-        val startClockMs = System.currentTimeMillis()
-        val videoExtractor = MediaExtractor()
-        var audioExtractor: MediaExtractor? = null
-        var decoder: MediaCodec? = null
-        var encoder: MediaCodec? = null
-        var muxer: MediaMuxer? = null
-        var eglSurface: EglVideoSurface? = null
-        var shaders: RifeFlowShaders? = null
+    ): RenderResult {
+        val glExecutor = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "RetimeGpuRenderThread")
+        }
+        val glDispatcher = glExecutor.asCoroutineDispatcher()
+        return try {
+            // Brief settle window so preview ExoPlayer decoders release before hardware encoder/decoder allocation
+            delay(80L)
+            withContext(glDispatcher) {
+                val startClockMs = System.currentTimeMillis()
+                val videoExtractor = MediaExtractor()
+                var audioExtractor: MediaExtractor? = null
+                var decoder: MediaCodec? = null
+                var encoder: MediaCodec? = null
+                var muxer: MediaMuxer? = null
+                var eglSurface: EglVideoSurface? = null
+                var shaders: RifeFlowShaders? = null
 
-        try {
+                try {
             videoExtractor.setDataSource(context, config.sourceUri, null)
             val videoTrackIndex = findTrackIndex(videoExtractor, "video/")
             require(videoTrackIndex >= 0) { "Source file has no video track." }
@@ -335,17 +345,22 @@ class GpuFrameInterpolator(private val context: Context) {
                 sceneCutsSkipped = sceneCutsSkipped,
                 renderDurationMs = System.currentTimeMillis() - startClockMs,
             )
+                } finally {
+                    runCatching { decoder?.stop() }
+                    runCatching { decoder?.release() }
+                    runCatching { encoder?.stop() }
+                    runCatching { encoder?.release() }
+                    runCatching { shaders?.release() }
+                    runCatching { eglSurface?.release() }
+                    runCatching { muxer?.stop() }
+                    runCatching { muxer?.release() }
+                    runCatching { videoExtractor.release() }
+                    runCatching { audioExtractor?.release() }
+                }
+            }
         } finally {
-            runCatching { decoder?.stop() }
-            runCatching { decoder?.release() }
-            runCatching { encoder?.stop() }
-            runCatching { encoder?.release() }
-            runCatching { shaders?.release() }
-            runCatching { eglSurface?.release() }
-            runCatching { muxer?.stop() }
-            runCatching { muxer?.release() }
-            runCatching { videoExtractor.release() }
-            runCatching { audioExtractor?.release() }
+            runCatching { glDispatcher.close() }
+            runCatching { glExecutor.shutdownNow() }
         }
     }
 

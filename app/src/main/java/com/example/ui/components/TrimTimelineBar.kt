@@ -14,20 +14,25 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.VideoInspector
 import com.example.ui.theme.TabularMonoStyle
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.abs
 
 private enum class DragTarget {
@@ -42,7 +47,7 @@ fun TrimTimelineBar(
     durationMs: Long,
     trimStartMs: Long,
     trimEndMs: Long,
-    playheadMs: Long,
+    playheadMsFlow: StateFlow<Long>,
     sceneCutsMs: List<Long>,
     onTrimChange: (Long, Long) -> Unit,
     onPlayheadScrub: (Long) -> Unit,
@@ -51,6 +56,18 @@ fun TrimTimelineBar(
     val haptics = LocalHapticFeedback.current
     val safeDuration = durationMs.coerceAtLeast(100L)
     var barWidthPx by remember { mutableIntStateOf(1) }
+
+    var activeDrag by remember { mutableStateOf(DragTarget.NONE) }
+    var dragStartMs by remember(trimStartMs) { mutableLongStateOf(trimStartMs) }
+    var dragEndMs by remember(trimEndMs) { mutableLongStateOf(trimEndMs) }
+
+    val displayStartMs = if (activeDrag == DragTarget.START_TRIM) dragStartMs else trimStartMs
+    val displayEndMs = if (activeDrag == DragTarget.END_TRIM) dragEndMs else trimEndMs
+
+    val latestTrimStart by rememberUpdatedState(displayStartMs)
+    val latestTrimEnd by rememberUpdatedState(displayEndMs)
+    val latestOnTrimChange by rememberUpdatedState(onTrimChange)
+    val latestOnPlayheadScrub by rememberUpdatedState(onPlayheadScrub)
 
     val trackBg = MaterialTheme.colorScheme.surfaceVariant
     val activeTrackColor = MaterialTheme.colorScheme.primary
@@ -66,21 +83,19 @@ fun TrimTimelineBar(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "IN ${VideoInspector.formatTimecode(trimStartMs)}",
+                text = "IN ${VideoInspector.formatTimecode(displayStartMs)}",
                 style = TabularMonoStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            PlayheadTimecodeLabel(playheadMsFlow = playheadMsFlow)
             Text(
-                text = VideoInspector.formatTimecode(playheadMs),
-                style = TabularMonoStyle,
-                color = MaterialTheme.colorScheme.primary,
-            )
-            Text(
-                text = "OUT ${VideoInspector.formatTimecode(trimEndMs)}",
+                text = "OUT ${VideoInspector.formatTimecode(displayEndMs)}",
                 style = TabularMonoStyle,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
+
+        val playheadMs by playheadMsFlow.collectAsStateWithLifecycle()
 
         Canvas(
             modifier = Modifier
@@ -88,23 +103,28 @@ fun TrimTimelineBar(
                 .height(48.dp)
                 .testTag("trim_timeline_bar")
                 .onSizeChanged { barWidthPx = it.width.coerceAtLeast(1) }
-                .pointerInput(safeDuration, trimStartMs, trimEndMs) {
+                .pointerInput(safeDuration) {
                     detectTapGestures { offset ->
                         val frac = (offset.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
                         val tappedMs = (frac * safeDuration).toLong()
-                        onPlayheadScrub(tappedMs.coerceIn(trimStartMs, trimEndMs))
+                        latestOnPlayheadScrub(tappedMs.coerceIn(latestTrimStart, latestTrimEnd))
                     }
                 }
-                .pointerInput(safeDuration, trimStartMs, trimEndMs) {
-                    var activeDrag = DragTarget.NONE
+                .pointerInput(safeDuration) {
                     detectHorizontalDragGestures(
                         onDragStart = { startOffset ->
-                            val startX = (trimStartMs.toFloat() / safeDuration) * barWidthPx
-                            val endX = (trimEndMs.toFloat() / safeDuration) * barWidthPx
+                            val currentStart = latestTrimStart
+                            val currentEnd = latestTrimEnd
+                            dragStartMs = currentStart
+                            dragEndMs = currentEnd
+
+                            val startX = (currentStart.toFloat() / safeDuration) * barWidthPx
+                            val endX = (currentEnd.toFloat() / safeDuration) * barWidthPx
                             val tapX = startOffset.x
                             val distStart = abs(tapX - startX)
                             val distEnd = abs(tapX - endX)
                             val hitSlopPx = 36.dp.toPx()
+
                             activeDrag = when {
                                 distStart <= hitSlopPx && distStart <= distEnd -> {
                                     haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -117,26 +137,36 @@ fun TrimTimelineBar(
                                 else -> DragTarget.PLAYHEAD
                             }
                         },
-                        onDragEnd = { activeDrag = DragTarget.NONE },
-                        onDragCancel = { activeDrag = DragTarget.NONE },
+                        onDragEnd = {
+                            if (activeDrag == DragTarget.START_TRIM || activeDrag == DragTarget.END_TRIM) {
+                                latestOnTrimChange(dragStartMs, dragEndMs)
+                            }
+                            activeDrag = DragTarget.NONE
+                        },
+                        onDragCancel = {
+                            activeDrag = DragTarget.NONE
+                        },
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
                             val deltaMs = ((dragAmount / barWidthPx.toFloat()) * safeDuration).toLong()
                             when (activeDrag) {
                                 DragTarget.START_TRIM -> {
-                                    val nextStart = (trimStartMs + deltaMs)
-                                        .coerceIn(0L, (trimEndMs - 250L).coerceAtLeast(0L))
-                                    onTrimChange(nextStart, trimEndMs)
+                                    val nextStart = (dragStartMs + deltaMs)
+                                        .coerceIn(0L, (dragEndMs - 250L).coerceAtLeast(0L))
+                                    dragStartMs = nextStart
+                                    latestOnTrimChange(nextStart, dragEndMs)
                                 }
                                 DragTarget.END_TRIM -> {
-                                    val nextEnd = (trimEndMs + deltaMs)
-                                        .coerceIn((trimStartMs + 250L).coerceAtMost(safeDuration), safeDuration)
-                                    onTrimChange(trimStartMs, nextEnd)
+                                    val nextEnd = (dragEndMs + deltaMs)
+                                        .coerceIn((dragStartMs + 250L).coerceAtMost(safeDuration), safeDuration)
+                                    dragEndMs = nextEnd
+                                    latestOnTrimChange(dragStartMs, nextEnd)
                                 }
                                 DragTarget.PLAYHEAD -> {
                                     val frac = (change.position.x / barWidthPx.toFloat()).coerceIn(0f, 1f)
-                                    val targetMs = (frac * safeDuration).toLong().coerceIn(trimStartMs, trimEndMs)
-                                    onPlayheadScrub(targetMs)
+                                    val targetMs = (frac * safeDuration).toLong()
+                                        .coerceIn(latestTrimStart, latestTrimEnd)
+                                    latestOnPlayheadScrub(targetMs)
                                 }
                                 DragTarget.NONE -> Unit
                             }
@@ -157,8 +187,8 @@ fun TrimTimelineBar(
                 cornerRadius = CornerRadius(trackH / 2f, trackH / 2f),
             )
 
-            val startX = (trimStartMs.toFloat() / safeDuration) * w
-            val endX = (trimEndMs.toFloat() / safeDuration) * w
+            val startX = (displayStartMs.toFloat() / safeDuration) * w
+            val endX = (displayEndMs.toFloat() / safeDuration) * w
 
             // Active trimmed segment
             drawRoundRect(
@@ -202,4 +232,14 @@ fun TrimTimelineBar(
             )
         }
     }
+}
+
+@Composable
+private fun PlayheadTimecodeLabel(playheadMsFlow: StateFlow<Long>) {
+    val playheadMs by playheadMsFlow.collectAsStateWithLifecycle()
+    Text(
+        text = VideoInspector.formatTimecode(playheadMs),
+        style = TabularMonoStyle,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }

@@ -21,9 +21,12 @@ import com.example.model.VideoMetadata
 import com.example.service.InterpolationForegroundService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -38,7 +41,6 @@ data class StudioUiState(
     val metadata: VideoMetadata? = null,
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = 0L,
-    val playheadMs: Long = 0L,
     val isPlaying: Boolean = false,
     val splitFraction: Float = 0.5f,
     val viewMode: PreviewViewMode = PreviewViewMode.SPLIT,
@@ -98,6 +100,12 @@ class StudioViewModel(
     )
     val uiState: StateFlow<StudioUiState> = _uiState.asStateFlow()
 
+    private val _playheadMs = MutableStateFlow(0L)
+    val playheadMs: StateFlow<Long> = _playheadMs.asStateFlow()
+
+    private val _seekRequests = MutableSharedFlow<Long>(extraBufferCapacity = 4)
+    val seekRequests: SharedFlow<Long> = _seekRequests.asSharedFlow()
+
     val renderState: StateFlow<RenderProgressState> = exportRepository.renderState
 
     val themeMode: StateFlow<ThemeMode> = preferencesRepository.themeMode.stateIn(
@@ -124,6 +132,7 @@ class StudioViewModel(
                     hasScannedCuts = false,
                 )
             }
+            _playheadMs.value = 0L
             runCatching {
                 VideoInspector.extractMetadata(application, uri)
             }.onSuccess { meta ->
@@ -133,13 +142,13 @@ class StudioViewModel(
                     else -> (meta.sourceFps * 2f).coerceAtMost(240f)
                 }
                 val isHighRes = min(meta.width, meta.height) >= 1080
+                _playheadMs.value = 0L
                 _uiState.update {
                     it.copy(
                         isLoadingMetadata = false,
                         metadata = meta,
                         trimStartMs = 0L,
                         trimEndMs = meta.durationMs,
-                        playheadMs = 0L,
                         targetFps = defaultTarget.roundToInt().toFloat(),
                         halfResFlow = isHighRes,
                         preserveAudio = meta.hasAudio,
@@ -158,28 +167,48 @@ class StudioViewModel(
     }
 
     fun updateTrim(startMs: Long, endMs: Long) {
-        val duration = _uiState.value.metadata?.durationMs ?: return
+        val state = _uiState.value
+        val duration = state.metadata?.durationMs ?: return
         val clampedStart = startMs.coerceIn(0L, (duration - 250L).coerceAtLeast(0L))
         val clampedEnd = endMs.coerceIn((clampedStart + 250L).coerceAtMost(duration), duration)
-        _uiState.update { state ->
-            val nextPlayhead = state.playheadMs.coerceIn(clampedStart, clampedEnd)
-            state.copy(
+        val currentPlayhead = _playheadMs.value
+        val nextPlayhead = currentPlayhead.coerceIn(clampedStart, clampedEnd)
+        if (nextPlayhead != currentPlayhead) {
+            _playheadMs.value = nextPlayhead
+            _seekRequests.tryEmit(nextPlayhead)
+        }
+        _uiState.update {
+            it.copy(
                 trimStartMs = clampedStart,
                 trimEndMs = clampedEnd,
-                playheadMs = nextPlayhead,
                 previewClipUri = null,
             )
         }
     }
 
-    fun setPlayhead(ms: Long) {
-        _uiState.update { state ->
-            state.copy(playheadMs = ms.coerceIn(state.trimStartMs, state.trimEndMs.coerceAtLeast(state.trimStartMs)))
+    fun onPlayheadTick(ms: Long) {
+        val state = _uiState.value
+        val clamped = ms.coerceIn(state.trimStartMs, state.trimEndMs.coerceAtLeast(state.trimStartMs))
+        if (_playheadMs.value != clamped) {
+            _playheadMs.value = clamped
         }
+    }
+
+    fun scrubPlayhead(ms: Long) {
+        val state = _uiState.value
+        val clamped = ms.coerceIn(state.trimStartMs, state.trimEndMs.coerceAtLeast(state.trimStartMs))
+        _playheadMs.value = clamped
+        _seekRequests.tryEmit(clamped)
     }
 
     fun togglePlay() {
         _uiState.update { it.copy(isPlaying = !it.isPlaying) }
+    }
+
+    fun pausePreview() {
+        if (_uiState.value.isPlaying) {
+            _uiState.update { it.copy(isPlaying = false) }
+        }
     }
 
     fun setPlaying(playing: Boolean) {
@@ -289,7 +318,10 @@ class StudioViewModel(
         previewJob?.cancel()
         previewJob = viewModelScope.launch {
             val state = _uiState.value
-            val start = state.playheadMs.coerceIn(state.trimStartMs, (state.trimEndMs - 500L).coerceAtLeast(state.trimStartMs))
+            val start = _playheadMs.value.coerceIn(
+                state.trimStartMs,
+                (state.trimEndMs - 500L).coerceAtLeast(state.trimStartMs),
+            )
             val end = (start + 2000L).coerceAtMost(state.trimEndMs)
             val previewDir = File(application.cacheDir, "retime_previews").apply { mkdirs() }
             val previewFile = File(previewDir, "preview_${System.currentTimeMillis()}.mp4")
@@ -323,13 +355,14 @@ class StudioViewModel(
                     onProgress = {},
                 )
             }.onSuccess {
+                _playheadMs.value = start
+                _seekRequests.tryEmit(start)
                 _uiState.update {
                     it.copy(
                         isGeneratingPreview = false,
                         previewClipUri = previewFile.toUri(),
                         previewWindowStartMs = start,
                         previewWindowEndMs = end,
-                        playheadMs = start,
                         viewMode = PreviewViewMode.SPLIT,
                         isPlaying = true,
                         cacheSizeBytes = exportRepository.previewCacheSizeBytes(),
@@ -354,14 +387,27 @@ class StudioViewModel(
     }
 
     fun startBackgroundRender() {
+        pausePreview()
         val config = _uiState.value.activeConfig ?: return
         val intent = InterpolationForegroundService.startIntent(application, config)
-        ContextCompat.startForegroundService(application, intent)
+        runCatching {
+            ContextCompat.startForegroundService(application, intent)
+        }.onFailure { err ->
+            exportRepository.updateRenderState(
+                RenderProgressState.Failed(
+                    title = config.title,
+                    reason = err.message ?: "Unable to launch background render service.",
+                    suggestLowerResolution = false,
+                )
+            )
+        }
     }
 
     fun cancelRender() {
         exportRepository.requestCancel()
-        application.startService(InterpolationForegroundService.cancelIntent(application))
+        runCatching {
+            application.startService(InterpolationForegroundService.cancelIntent(application))
+        }
     }
 
     fun retryWithLowerResolution() {
