@@ -144,4 +144,24 @@ class ExampleRobolectricTest {
             context.deleteDatabase(dbName)
         }
     }
+
+    @Test
+    fun adpfBoostHelperAndWakeLockPermissionWorkSafely() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val helper = com.example.engine.AdpfBoostSessionHelper(
+            context = context,
+            targetWorkDurationNanos = com.example.engine.AdpfBoostSessionHelper.targetDurationForFps(120f),
+        )
+        helper.notifyWorkloadIncrease("test_run")
+        helper.reportWorkDuration(8_000_000L)
+        helper.close()
+
+        val packageInfo = context.packageManager.getPackageInfo(
+            context.packageName,
+            android.content.pm.PackageManager.GET_PERMISSIONS,
+        )
+        assertTrue(
+            packageInfo.requestedPermissions?.contains(android.Manifest.permission.WAKE_LOCK) == true
+        )
+    }
 }

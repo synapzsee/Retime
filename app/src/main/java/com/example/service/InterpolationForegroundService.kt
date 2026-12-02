@@ -9,6 +9,7 @@ import android.content.pm.ServiceInfo
 import android.net.Uri
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.example.MainActivity
@@ -37,6 +38,7 @@ class InterpolationForegroundService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var activeJob: Job? = null
+    private var exportWakeLock: PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -127,6 +129,7 @@ class InterpolationForegroundService : Service() {
         val jobId = UUID.randomUUID().toString()
         val tempDir = File(cacheDir, "retime_render_tmp").apply { mkdirs() }
         val tempFile = File(tempDir, "render_${jobId}.mp4")
+        acquireExportWakeLock()
 
         activeJob = serviceScope.launch {
             repo.updateRenderState(RenderProgressState.Preparing(config.title))
@@ -234,6 +237,7 @@ class InterpolationForegroundService : Service() {
                     )
                 )
             } finally {
+                releaseExportWakeLock()
                 runCatching { tempFile.delete() }
                 runCatching {
                     ServiceCompat.stopForeground(
@@ -250,6 +254,7 @@ class InterpolationForegroundService : Service() {
         val repo = (application as RetimeApplication).container.exportRepository
         repo.requestCancel()
         activeJob?.cancel()
+        releaseExportWakeLock()
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         }
@@ -257,8 +262,30 @@ class InterpolationForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        releaseExportWakeLock()
         serviceScope.cancel()
         super.onDestroy()
+    }
+
+    private fun acquireExportWakeLock() {
+        releaseExportWakeLock()
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java) ?: return
+            exportWakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG).apply {
+                setReferenceCounted(false)
+                acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }
+    }
+
+    private fun releaseExportWakeLock() {
+        val lock = exportWakeLock ?: return
+        exportWakeLock = null
+        runCatching {
+            if (lock.isHeld) {
+                lock.release()
+            }
+        }
     }
 
     private fun buildProgressNotification(
@@ -380,6 +407,8 @@ class InterpolationForegroundService : Service() {
 
         private const val NOTIFICATION_ID = 4101
         private const val COMPLETION_NOTIFICATION_ID = 4102
+        private const val WAKE_LOCK_TAG = "Retime:ExportWakeLock"
+        private const val WAKE_LOCK_TIMEOUT_MS = 4L * 60L * 60L * 1000L
 
         fun startIntent(context: Context, config: InterpolationConfig): Intent =
             Intent(context, InterpolationForegroundService::class.java).apply {

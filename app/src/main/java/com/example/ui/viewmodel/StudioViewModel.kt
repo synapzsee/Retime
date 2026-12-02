@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.preferences.UserPreferencesRepository
 import com.example.data.repository.ExportRepository
+import com.example.engine.AdpfBoostSessionHelper
 import com.example.engine.DiagnosticFormatter
 import com.example.engine.GpuFrameInterpolator
 import com.example.engine.VideoInspector
@@ -124,6 +125,45 @@ class StudioViewModel(
 
     private var scanJob: Job? = null
     private var previewJob: Job? = null
+    private var adpfBoostSession: AdpfBoostSessionHelper? = null
+
+    init {
+        viewModelScope.launch {
+            exportRepository.renderState.collect { state ->
+                when (state) {
+                    is RenderProgressState.Preparing,
+                    is RenderProgressState.Rendering -> {
+                        val session = adpfBoostSession ?: AdpfBoostSessionHelper(
+                            context = application,
+                            targetWorkDurationNanos = AdpfBoostSessionHelper.DEFAULT_TARGET_WORK_DURATION_NS,
+                        ).also { created ->
+                            adpfBoostSession = created
+                            created.notifyWorkloadIncrease("retime_viewmodel_export")
+                        }
+                        if (state is RenderProgressState.Rendering) {
+                            session.reportWorkDuration(AdpfBoostSessionHelper.DEFAULT_TARGET_WORK_DURATION_NS)
+                        }
+                    }
+                    RenderProgressState.Idle,
+                    is RenderProgressState.Completed,
+                    RenderProgressState.Cancelled,
+                    is RenderProgressState.Failed -> {
+                        closeAdpfBoostSession()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun closeAdpfBoostSession() {
+        adpfBoostSession?.close()
+        adpfBoostSession = null
+    }
+
+    override fun onCleared() {
+        closeAdpfBoostSession()
+        super.onCleared()
+    }
 
     fun loadVideo(uri: Uri) {
         scanJob?.cancel()
