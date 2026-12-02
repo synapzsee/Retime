@@ -18,6 +18,7 @@ import com.example.data.local.ExportRecordEntity
 import com.example.engine.DiagnosticFormatter
 import com.example.engine.VideoInspector
 import com.example.model.AppErrorEvent
+import com.example.model.FlowScale
 import com.example.model.InterpolationConfig
 import com.example.model.ModelProfile
 import com.example.model.RenderProgressState
@@ -146,6 +147,8 @@ class InterpolationForegroundService : Service() {
                                 elapsedMs = progress.elapsedMs,
                                 etaMs = progress.etaMs,
                                 sceneCutsDetected = progress.sceneCutsDetected,
+                                staticFramesSkipped = progress.staticFramesSkipped,
+                                activeFlowScale = progress.activeFlowScale,
                             )
                         )
                         val now = System.currentTimeMillis()
@@ -181,8 +184,10 @@ class InterpolationForegroundService : Service() {
                         durationMs = config.trimmedDurationMs,
                         fileSizeBytes = fileSizeBytes,
                         modelProfile = config.modelProfile.displayName,
-                        halfResFlow = config.halfResFlow,
+                        halfResFlow = result.effectiveFlowScale != FlowScale.FULL,
+                        flowScaleLabel = result.effectiveFlowScale.label,
                         sceneCutsSkipped = result.sceneCutsSkipped,
+                        staticFramesSkipped = result.staticFramesSkipped,
                         renderDurationMs = result.renderDurationMs,
                     )
                 )
@@ -334,7 +339,11 @@ class InterpolationForegroundService : Service() {
             modelProfile = ModelProfile.entries.getOrElse(
                 intent.getIntExtra(EXTRA_PROFILE_ORD, ModelProfile.V4_25_STUDIO.ordinal)
             ) { ModelProfile.V4_25_STUDIO },
-            halfResFlow = intent.getBooleanExtra(EXTRA_HALF_RES, false),
+            flowScale = FlowScale.entries.getOrElse(
+                intent.getIntExtra(EXTRA_FLOW_SCALE_ORD, FlowScale.HALF.ordinal)
+            ) { FlowScale.HALF },
+            staticSkipEnabled = intent.getBooleanExtra(EXTRA_STATIC_SKIP_ENABLED, true),
+            staticSkipThreshold = intent.getFloatExtra(EXTRA_STATIC_SKIP_THRESHOLD, 0.008f),
             sceneCutEnabled = intent.getBooleanExtra(EXTRA_SCENE_CUT_ENABLED, true),
             sceneCutThreshold = intent.getFloatExtra(EXTRA_SCENE_CUT_THRESHOLD, 0.28f),
             resolutionPreset = ResolutionPreset.entries.getOrElse(
@@ -360,7 +369,9 @@ class InterpolationForegroundService : Service() {
         private const val EXTRA_TRIM_END = "extra_trim_end"
         private const val EXTRA_TARGET_FPS = "extra_target_fps"
         private const val EXTRA_PROFILE_ORD = "extra_profile_ord"
-        private const val EXTRA_HALF_RES = "extra_half_res"
+        private const val EXTRA_FLOW_SCALE_ORD = "extra_flow_scale_ord"
+        private const val EXTRA_STATIC_SKIP_ENABLED = "extra_static_skip_enabled"
+        private const val EXTRA_STATIC_SKIP_THRESHOLD = "extra_static_skip_threshold"
         private const val EXTRA_SCENE_CUT_ENABLED = "extra_scene_cut_enabled"
         private const val EXTRA_SCENE_CUT_THRESHOLD = "extra_scene_cut_threshold"
         private const val EXTRA_RES_PRESET_ORD = "extra_res_preset_ord"
@@ -384,7 +395,9 @@ class InterpolationForegroundService : Service() {
                 putExtra(EXTRA_TRIM_END, config.trimEndMs)
                 putExtra(EXTRA_TARGET_FPS, config.targetFps)
                 putExtra(EXTRA_PROFILE_ORD, config.modelProfile.ordinal)
-                putExtra(EXTRA_HALF_RES, config.halfResFlow)
+                putExtra(EXTRA_FLOW_SCALE_ORD, config.flowScale.ordinal)
+                putExtra(EXTRA_STATIC_SKIP_ENABLED, config.staticSkipEnabled)
+                putExtra(EXTRA_STATIC_SKIP_THRESHOLD, config.staticSkipThreshold)
                 putExtra(EXTRA_SCENE_CUT_ENABLED, config.sceneCutEnabled)
                 putExtra(EXTRA_SCENE_CUT_THRESHOLD, config.sceneCutThreshold)
                 putExtra(EXTRA_RES_PRESET_ORD, config.resolutionPreset.ordinal)

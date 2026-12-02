@@ -39,6 +39,32 @@ enum class ModelProfile(
     ),
 }
 
+enum class FlowScale(
+    val label: String,
+    val shortLabel: String,
+    val scaleFactor: Float,
+    val description: String,
+) {
+    FULL(
+        label = "Full 1.0x",
+        shortLabel = "1.0x",
+        scaleFactor = 1.0f,
+        description = "Refines motion vectors up to 1/2 resolution for maximum edge sharpness.",
+    ),
+    HALF(
+        label = "Half 0.5x",
+        shortLabel = "0.5x",
+        scaleFactor = 0.5f,
+        description = "Stops motion refinement at 1/4 resolution; much faster on 1080p and 4K clips.",
+    ),
+    TURBO_QUARTER(
+        label = "Turbo 0.25x",
+        shortLabel = "0.25x",
+        scaleFactor = 0.25f,
+        description = "Coarse 1/8 pyramid flow with 1x smoothing for peak speed on mobile GPUs.",
+    ),
+}
+
 enum class ResolutionPreset(
     val label: String,
     val maxShortSide: Int?,
@@ -91,13 +117,18 @@ data class InterpolationConfig(
     val trimEndMs: Long,
     val targetFps: Float,
     val modelProfile: ModelProfile,
-    val halfResFlow: Boolean,
+    val flowScale: FlowScale = FlowScale.HALF,
+    val staticSkipEnabled: Boolean = true,
+    val staticSkipThreshold: Float = 0.008f,
     val sceneCutEnabled: Boolean,
     val sceneCutThreshold: Float,
     val resolutionPreset: ResolutionPreset,
     val bitrateMbps: Int,
     val preserveAudio: Boolean,
 ) {
+    val halfResFlow: Boolean
+        get() = flowScale != FlowScale.FULL
+
     val trimmedDurationMs: Long
         get() = (trimEndMs - trimStartMs).coerceAtLeast(100L)
 
@@ -122,6 +153,8 @@ sealed interface RenderProgressState {
         val elapsedMs: Long,
         val etaMs: Long,
         val sceneCutsDetected: Int,
+        val staticFramesSkipped: Int = 0,
+        val activeFlowScale: FlowScale = FlowScale.HALF,
     ) : RenderProgressState {
         val progressFraction: Float
             get() = if (totalFrames > 0) (currentFrame.toFloat() / totalFrames).coerceIn(0f, 1f) else 0f

@@ -22,8 +22,9 @@ object DiagnosticFormatter {
             appendLine(
                 "Config: title=${config.title}, src=${config.sourceWidth}x${config.sourceHeight}@${config.sourceFps}fps, " +
                     "target=${config.targetFps}fps, trim=${config.trimStartMs}..${config.trimEndMs}ms, " +
-                    "profile=${config.modelProfile.name}, halfRes=${config.halfResFlow}, " +
+                    "profile=${config.modelProfile.name}, flowScale=${config.flowScale.name}, " +
                     "resPreset=${config.resolutionPreset.name}, bitrate=${config.bitrateMbps}Mbps, " +
+                    "staticSkip=${config.staticSkipEnabled}(${config.staticSkipThreshold}), " +
                     "sceneCut=${config.sceneCutEnabled}(${config.sceneCutThreshold}), audio=${config.preserveAudio}"
             )
             appendLine("Source URI: ${config.sourceUri}")

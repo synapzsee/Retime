@@ -65,6 +65,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.engine.VideoInspector
+import com.example.model.FlowScale
 import com.example.model.ModelProfile
 import com.example.model.PreviewViewMode
 import com.example.model.RenderProgressState
@@ -98,7 +99,9 @@ fun StudioScreen(
     onClearPreviewSample: () -> Unit,
     onTargetFpsChange: (Float) -> Unit,
     onModelProfileChange: (ModelProfile) -> Unit,
-    onHalfResChange: (Boolean) -> Unit,
+    onFlowScaleChange: (FlowScale) -> Unit,
+    onStaticSkipEnabledChange: (Boolean) -> Unit,
+    onStaticSkipThresholdChange: (Float) -> Unit,
     onSceneCutEnabledChange: (Boolean) -> Unit,
     onSceneCutThresholdChange: (Float) -> Unit,
     onResolutionPresetChange: (ResolutionPreset) -> Unit,
@@ -174,7 +177,9 @@ fun StudioScreen(
                                 isRenderBusy = isRenderBusy,
                                 onTargetFpsChange = onTargetFpsChange,
                                 onModelProfileChange = onModelProfileChange,
-                                onHalfResChange = onHalfResChange,
+                                onFlowScaleChange = onFlowScaleChange,
+                                onStaticSkipEnabledChange = onStaticSkipEnabledChange,
+                                onStaticSkipThresholdChange = onStaticSkipThresholdChange,
                                 onSceneCutEnabledChange = onSceneCutEnabledChange,
                                 onSceneCutThresholdChange = onSceneCutThresholdChange,
                                 onResolutionPresetChange = onResolutionPresetChange,
@@ -216,7 +221,9 @@ fun StudioScreen(
                                 isRenderBusy = isRenderBusy,
                                 onTargetFpsChange = onTargetFpsChange,
                                 onModelProfileChange = onModelProfileChange,
-                                onHalfResChange = onHalfResChange,
+                                onFlowScaleChange = onFlowScaleChange,
+                                onStaticSkipEnabledChange = onStaticSkipEnabledChange,
+                                onStaticSkipThresholdChange = onStaticSkipThresholdChange,
                                 onSceneCutEnabledChange = onSceneCutEnabledChange,
                                 onSceneCutThresholdChange = onSceneCutThresholdChange,
                                 onResolutionPresetChange = onResolutionPresetChange,
@@ -500,7 +507,7 @@ private fun PreviewAndTrimSection(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun ParameterPanelSection(
     metadata: VideoMetadata,
@@ -508,7 +515,9 @@ private fun ParameterPanelSection(
     isRenderBusy: Boolean,
     onTargetFpsChange: (Float) -> Unit,
     onModelProfileChange: (ModelProfile) -> Unit,
-    onHalfResChange: (Boolean) -> Unit,
+    onFlowScaleChange: (FlowScale) -> Unit,
+    onStaticSkipEnabledChange: (Boolean) -> Unit,
+    onStaticSkipThresholdChange: (Float) -> Unit,
     onSceneCutEnabledChange: (Boolean) -> Unit,
     onSceneCutThresholdChange: (Float) -> Unit,
     onResolutionPresetChange: (ResolutionPreset) -> Unit,
@@ -520,6 +529,7 @@ private fun ParameterPanelSection(
     var showAdvancedEncoder by remember { mutableStateOf(false) }
 
     var sliderFps by remember(uiState.targetFps) { mutableFloatStateOf(uiState.targetFps) }
+    var sliderStaticThreshold by remember(uiState.staticSkipThreshold) { mutableFloatStateOf(uiState.staticSkipThreshold) }
     var sliderCutThreshold by remember(uiState.sceneCutThreshold) { mutableFloatStateOf(uiState.sceneCutThreshold) }
     var sliderBitrate by remember(uiState.bitrateMbps) { mutableIntStateOf(uiState.bitrateMbps) }
 
@@ -637,25 +647,86 @@ private fun ParameterPanelSection(
 
     Spacer(Modifier.height(14.dp))
 
-    // UHD Half-Res Flow toggle
+    // Motion flow scale selector
+    Text("Motion flow scale", style = MaterialTheme.typography.titleSmall)
+    Spacer(Modifier.height(6.dp))
+    SingleChoiceSegmentedButtonRow(
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        FlowScale.entries.forEachIndexed { idx, scale ->
+            SegmentedButton(
+                selected = uiState.flowScale == scale,
+                onClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onFlowScaleChange(scale)
+                },
+                shape = SegmentedButtonDefaults.itemShape(
+                    index = idx,
+                    count = FlowScale.entries.size,
+                ),
+                modifier = Modifier.testTag("flow_scale_${scale.name.lowercase()}"),
+            ) {
+                Text(
+                    text = scale.label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+    Text(
+        text = uiState.flowScale.description,
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.padding(top = 4.dp),
+    )
+
+    Spacer(Modifier.height(12.dp))
+
+    // Static frame skip toggle and sensitivity threshold
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text("UHD half-res flow (scale = 0.5)", style = MaterialTheme.typography.titleSmall)
+            Text("Skip static frames", style = MaterialTheme.typography.titleSmall)
             Text(
-                text = "Estimates motion vectors at half resolution and warps at full resolution to cut GPU time on 1080p/4K clips.",
+                text = "Copies repeated frames straight to the encoder without running optical flow.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         Switch(
-            checked = uiState.halfResFlow,
-            onCheckedChange = onHalfResChange,
-            modifier = Modifier.testTag("half_res_switch"),
+            checked = uiState.staticSkipEnabled,
+            onCheckedChange = onStaticSkipEnabledChange,
+            modifier = Modifier.testTag("static_skip_switch"),
         )
+    }
+
+    AnimatedVisibility(visible = uiState.staticSkipEnabled) {
+        Column(modifier = Modifier.padding(top = 6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Static threshold (luma MAD)", style = MaterialTheme.typography.labelMedium)
+                Text(
+                    text = "${"%.1f".format(sliderStaticThreshold * 100f)}%",
+                    style = TabularMonoStyle,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Slider(
+                value = sliderStaticThreshold,
+                onValueChange = { sliderStaticThreshold = it },
+                onValueChangeFinished = { onStaticSkipThresholdChange(sliderStaticThreshold) },
+                valueRange = 0.002f..0.030f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("static_skip_slider"),
+            )
+        }
     }
 
     Spacer(Modifier.height(12.dp))

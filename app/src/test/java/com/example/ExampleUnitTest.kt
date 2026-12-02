@@ -1,6 +1,9 @@
 package com.example
 
+import android.os.PowerManager
+import com.example.engine.PerformanceThermalGuard
 import com.example.engine.VideoInspector
+import com.example.model.FlowScale
 import org.junit.Assert.assertEquals
 import org.junit.Test
 import kotlin.math.floor
@@ -30,5 +33,46 @@ class ExampleUnitTest {
         assertEquals("01:05.25", VideoInspector.formatTimecode(65_250L))
         assertEquals("60", VideoInspector.formatFps(60.0f))
         assertEquals("23.9", VideoInspector.formatFps(23.94f))
+    }
+
+    @Test
+    fun thermalGuardStepsDownAndRecoversWithHysteresis() {
+        assertEquals(
+            FlowScale.HALF,
+            PerformanceThermalGuard.resolveEffectiveFlowScale(
+                requested = FlowScale.FULL,
+                currentEffective = FlowScale.FULL,
+                thermalStatus = PowerManager.THERMAL_STATUS_MODERATE,
+                thermalHeadroom = Float.NaN,
+            ),
+        )
+        assertEquals(
+            FlowScale.TURBO_QUARTER,
+            PerformanceThermalGuard.resolveEffectiveFlowScale(
+                requested = FlowScale.FULL,
+                currentEffective = FlowScale.HALF,
+                thermalStatus = PowerManager.THERMAL_STATUS_NONE,
+                thermalHeadroom = 1.0f,
+            ),
+        )
+        // Hysteresis holds reduced scale while headroom sits in 0.86..0.94
+        assertEquals(
+            FlowScale.HALF,
+            PerformanceThermalGuard.resolveEffectiveFlowScale(
+                requested = FlowScale.FULL,
+                currentEffective = FlowScale.HALF,
+                thermalStatus = PowerManager.THERMAL_STATUS_LIGHT,
+                thermalHeadroom = 0.90f,
+            ),
+        )
+        assertEquals(
+            FlowScale.FULL,
+            PerformanceThermalGuard.resolveEffectiveFlowScale(
+                requested = FlowScale.FULL,
+                currentEffective = FlowScale.HALF,
+                thermalStatus = PowerManager.THERMAL_STATUS_LIGHT,
+                thermalHeadroom = 0.80f,
+            ),
+        )
     }
 }

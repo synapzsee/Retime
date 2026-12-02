@@ -176,12 +176,20 @@ fun ExportsScreen(
                                     Spacer(Modifier.height(8.dp))
                                     val etaSec = (renderState.etaMs / 1000L).coerceAtLeast(0L)
                                     Text(
-                                        text = "Frame ${renderState.currentFrame}/${renderState.totalFrames} · ${"%.1f".format(renderState.processedFps)} fps · ${etaSec}s remaining",
+                                        text = "Frame ${renderState.currentFrame}/${renderState.totalFrames} · ${"%.1f".format(renderState.processedFps)} fps · ${etaSec}s left · ${renderState.activeFlowScale.shortLabel}",
                                         style = TabularMonoStyle,
                                     )
-                                    if (renderState.sceneCutsDetected > 0) {
+                                    if (renderState.staticFramesSkipped > 0 || renderState.sceneCutsDetected > 0) {
+                                        val skipSummary = buildList {
+                                            if (renderState.staticFramesSkipped > 0) {
+                                                add("${renderState.staticFramesSkipped} static skipped")
+                                            }
+                                            if (renderState.sceneCutsDetected > 0) {
+                                                add("${renderState.sceneCutsDetected} cut(s) preserved")
+                                            }
+                                        }.joinToString(" · ")
                                         Text(
-                                            text = "${renderState.sceneCutsDetected} scene cut(s) preserved",
+                                            text = skipSummary,
                                             style = MaterialTheme.typography.bodySmall,
                                             modifier = Modifier.padding(top = 2.dp),
                                         )
@@ -372,8 +380,15 @@ private fun ExportHistoryCard(
             )
 
             Text(
-                text = "Render time ${record.renderDurationMs / 1000L}s · Scene cuts skipped: ${record.sceneCutsSkipped}" +
-                    if (record.halfResFlow) " · UHD 0.5x flow" else "",
+                text = buildString {
+                    append("Render ${record.renderDurationMs / 1000L}s · ${record.flowScaleLabel}")
+                    if (record.staticFramesSkipped > 0) {
+                        append(" · Static skipped: ${record.staticFramesSkipped}")
+                    }
+                    if (record.sceneCutsSkipped > 0) {
+                        append(" · Cuts: ${record.sceneCutsSkipped}")
+                    }
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 4.dp),

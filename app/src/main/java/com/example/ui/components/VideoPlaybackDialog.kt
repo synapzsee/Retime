@@ -33,14 +33,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.annotation.OptIn
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import com.example.data.local.ExportRecordEntity
 import com.example.engine.VideoInspector
 import com.example.ui.theme.TabularMonoStyle
 
+@OptIn(UnstableApi::class)
 @Composable
 fun VideoPlaybackDialog(
     title: String,
@@ -51,16 +55,28 @@ fun VideoPlaybackDialog(
 ) {
     val context = LocalContext.current
     val player = remember(videoUri) {
-        ExoPlayer.Builder(context).build().apply {
-            setMediaItem(MediaItem.fromUri(videoUri))
-            repeatMode = Player.REPEAT_MODE_ONE
-            playWhenReady = true
-            prepare()
-        }
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(1_500, 3_000, 250, 500)
+            .build()
+        ExoPlayer.Builder(context)
+            .setLoadControl(loadControl)
+            .build()
+            .apply {
+                setMediaItem(MediaItem.fromUri(videoUri))
+                repeatMode = Player.REPEAT_MODE_ONE
+                playWhenReady = true
+                prepare()
+            }
     }
 
     DisposableEffect(player) {
-        onDispose { player.release() }
+        onDispose {
+            runCatching {
+                player.stop()
+                player.clearVideoSurface()
+                player.release()
+            }
+        }
     }
 
     Dialog(
@@ -129,7 +145,15 @@ fun VideoPlaybackDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Text(
-                        text = "Scene cuts duplicated: ${record.sceneCutsSkipped} · Rendered in ${record.renderDurationMs / 1000L}s",
+                        text = buildString {
+                            append("${record.flowScaleLabel} · Rendered in ${record.renderDurationMs / 1000L}s")
+                            if (record.staticFramesSkipped > 0) {
+                                append(" · ${record.staticFramesSkipped} static skipped")
+                            }
+                            if (record.sceneCutsSkipped > 0) {
+                                append(" · ${record.sceneCutsSkipped} cuts")
+                            }
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(top = 4.dp),

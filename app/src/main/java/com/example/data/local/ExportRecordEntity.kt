@@ -16,7 +16,9 @@ data class ExportRecordEntity(
     val fileSizeBytes: Long,
     val modelProfile: String,
     val halfResFlow: Boolean,
+    val flowScaleLabel: String = if (halfResFlow) "Half 0.5x" else "Full 1.0x",
     val sceneCutsSkipped: Int,
+    val staticFramesSkipped: Int = 0,
     val renderDurationMs: Long,
     val createdAtEpochMs: Long = System.currentTimeMillis(),
 )

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -66,6 +67,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -164,15 +166,36 @@ private fun RetimeRootApp(
         },
     )
 
+    fun navigateToTab(route: String) {
+        if (currentRoute == route) return
+        if (route == ROUTE_STUDIO) {
+            val popped = navController.popBackStack(ROUTE_STUDIO, inclusive = false)
+            if (!popped) {
+                navController.navigate(ROUTE_STUDIO) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        inclusive = false
+                    }
+                    launchSingleTop = true
+                }
+            }
+        } else {
+            navController.navigate(ROUTE_EXPORTS) {
+                popUpTo(navController.graph.findStartDestination().id) {
+                    saveState = true
+                }
+                launchSingleTop = true
+                restoreState = true
+            }
+        }
+    }
+
     LaunchedEffect(pendingRenderAfterPermission, lifecycleOwner) {
         if (pendingRenderAfterPermission) {
             lifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 if (pendingRenderAfterPermission) {
                     pendingRenderAfterPermission = false
                     studioViewModel.startBackgroundRender()
-                    navController.navigate(ROUTE_EXPORTS) {
-                        launchSingleTop = true
-                    }
+                    navigateToTab(ROUTE_EXPORTS)
                 }
             }
         }
@@ -182,6 +205,15 @@ private fun RetimeRootApp(
         if (currentRoute != ROUTE_STUDIO || showSettings) {
             studioViewModel.pausePreview()
         }
+    }
+
+    BackHandler(
+        enabled = currentRoute == ROUTE_EXPORTS &&
+            playbackTarget == null &&
+            !showSettings &&
+            activeError == null,
+    ) {
+        navigateToTab(ROUTE_STUDIO)
     }
 
     fun launchPickVideo() {
@@ -204,9 +236,7 @@ private fun RetimeRootApp(
             }
         }
         studioViewModel.startBackgroundRender()
-        navController.navigate(ROUTE_EXPORTS) {
-            launchSingleTop = true
-        }
+        navigateToTab(ROUTE_EXPORTS)
     }
 
     fun shareVideoUri(uri: Uri) {
@@ -280,13 +310,7 @@ private fun RetimeRootApp(
                     NavigationBar {
                         NavigationBarItem(
                             selected = currentRoute == ROUTE_STUDIO,
-                            onClick = {
-                                navController.navigate(ROUTE_STUDIO) {
-                                    popUpTo(ROUTE_STUDIO) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTab(ROUTE_STUDIO) },
                             icon = {
                                 Icon(
                                     imageVector = if (currentRoute == ROUTE_STUDIO) {
@@ -302,13 +326,7 @@ private fun RetimeRootApp(
                         )
                         NavigationBarItem(
                             selected = currentRoute == ROUTE_EXPORTS,
-                            onClick = {
-                                navController.navigate(ROUTE_EXPORTS) {
-                                    popUpTo(ROUTE_STUDIO) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTab(ROUTE_EXPORTS) },
                             icon = {
                                 Icon(
                                     imageVector = if (currentRoute == ROUTE_EXPORTS) {
@@ -335,13 +353,7 @@ private fun RetimeRootApp(
                     NavigationRail(modifier = Modifier.fillMaxHeight()) {
                         NavigationRailItem(
                             selected = currentRoute == ROUTE_STUDIO,
-                            onClick = {
-                                navController.navigate(ROUTE_STUDIO) {
-                                    popUpTo(ROUTE_STUDIO) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTab(ROUTE_STUDIO) },
                             icon = {
                                 Icon(
                                     imageVector = if (currentRoute == ROUTE_STUDIO) {
@@ -357,13 +369,7 @@ private fun RetimeRootApp(
                         )
                         NavigationRailItem(
                             selected = currentRoute == ROUTE_EXPORTS,
-                            onClick = {
-                                navController.navigate(ROUTE_EXPORTS) {
-                                    popUpTo(ROUTE_STUDIO) { saveState = true }
-                                    launchSingleTop = true
-                                    restoreState = true
-                                }
-                            },
+                            onClick = { navigateToTab(ROUTE_EXPORTS) },
                             icon = {
                                 Icon(
                                     imageVector = if (currentRoute == ROUTE_EXPORTS) {
@@ -392,9 +398,7 @@ private fun RetimeRootApp(
                                 color = MaterialTheme.colorScheme.primaryContainer,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clickable {
-                                        navController.navigate(ROUTE_EXPORTS) { launchSingleTop = true }
-                                    }
+                                    .clickable { navigateToTab(ROUTE_EXPORTS) }
                                     .testTag("studio_active_render_banner"),
                             ) {
                                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
@@ -446,7 +450,9 @@ private fun RetimeRootApp(
                                 onClearPreviewSample = studioViewModel::clearPreviewSample,
                                 onTargetFpsChange = studioViewModel::setTargetFps,
                                 onModelProfileChange = studioViewModel::setModelProfile,
-                                onHalfResChange = studioViewModel::setHalfResFlow,
+                                onFlowScaleChange = studioViewModel::setFlowScale,
+                                onStaticSkipEnabledChange = studioViewModel::setStaticSkipEnabled,
+                                onStaticSkipThresholdChange = studioViewModel::setStaticSkipThreshold,
                                 onSceneCutEnabledChange = studioViewModel::setSceneCutEnabled,
                                 onSceneCutThresholdChange = studioViewModel::setSceneCutThreshold,
                                 onResolutionPresetChange = studioViewModel::setResolutionPreset,

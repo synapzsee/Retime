@@ -6,6 +6,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import com.example.model.FlowScale
 import com.example.model.InterpolationConfig
 import com.example.model.ResolutionPreset
 import kotlinx.coroutines.CancellationException
@@ -24,6 +25,8 @@ data class RenderResult(
     val outHeight: Int,
     val totalFrames: Int,
     val sceneCutsSkipped: Int,
+    val staticFramesSkipped: Int,
+    val effectiveFlowScale: FlowScale,
     val renderDurationMs: Long,
 )
 
@@ -34,6 +37,8 @@ data class RenderProgressUpdate(
     val elapsedMs: Long,
     val etaMs: Long,
     val sceneCutsDetected: Int,
+    val staticFramesSkipped: Int,
+    val activeFlowScale: FlowScale,
 )
 
 class GpuFrameInterpolator(private val context: Context) {
@@ -60,36 +65,27 @@ class GpuFrameInterpolator(private val context: Context) {
                 var muxer: MediaMuxer? = null
                 var eglSurface: EglVideoSurface? = null
                 var shaders: RifeFlowShaders? = null
+                var thermalGuard: PerformanceThermalGuard? = null
 
                 try {
+            thermalGuard = PerformanceThermalGuard(
+                context = context,
+                requestedFlowScale = config.flowScale,
+                targetFps = config.targetFps,
+            )
+
             videoExtractor.setDataSource(context, config.sourceUri, null)
             val videoTrackIndex = findTrackIndex(videoExtractor, "video/")
             require(videoTrackIndex >= 0) { "Source file has no video track." }
             videoExtractor.selectTrack(videoTrackIndex)
 
-            val inputFormat = videoExtractor.getTrackFormat(videoTrackIndex)
-            val inputMime = inputFormat.getString(MediaFormat.KEY_MIME) ?: MediaFormat.MIMETYPE_VIDEO_AVC
-            val codedW = inputFormat.getInteger(MediaFormat.KEY_WIDTH)
-            val codedH = inputFormat.getInteger(MediaFormat.KEY_HEIGHT)
+            val baseInputFormat = videoExtractor.getTrackFormat(videoTrackIndex)
+            val inputMime = baseInputFormat.getString(MediaFormat.KEY_MIME) ?: MediaFormat.MIMETYPE_VIDEO_AVC
+            val codedW = baseInputFormat.getInteger(MediaFormat.KEY_WIDTH)
+            val codedH = baseInputFormat.getInteger(MediaFormat.KEY_HEIGHT)
             val (outW, outH) = computeOutputSize(codedW, codedH, config.resolutionPreset)
 
-            val encoderFormat = MediaFormat.createVideoFormat(
-                MediaFormat.MIMETYPE_VIDEO_AVC,
-                outW,
-                outH,
-            ).apply {
-                setInteger(
-                    MediaFormat.KEY_COLOR_FORMAT,
-                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
-                )
-                setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateMbps * 1_000_000)
-                setInteger(MediaFormat.KEY_FRAME_RATE, config.targetFps.roundToInt().coerceIn(12, 240))
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
-            }
-
-            encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC).apply {
-                configure(encoderFormat, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            }
+            encoder = configureEncoderWithTurboFallback(outW, outH, config)
             val encoderInputSurface = encoder.createInputSurface()
             encoder.start()
 
@@ -98,14 +94,16 @@ class GpuFrameInterpolator(private val context: Context) {
             shaders = RifeFlowShaders(
                 width = outW,
                 height = outH,
-                halfResFlow = config.halfResFlow,
+                requestedFlowScale = config.flowScale,
                 profile = config.modelProfile,
             )
 
-            decoder = MediaCodec.createDecoderByType(inputMime).apply {
-                configure(inputFormat, eglSurface.decoderSurface, null, 0)
-                start()
-            }
+            decoder = configureDecoderWithTurboFallback(
+                inputMime = inputMime,
+                surface = eglSurface.decoderSurface,
+                formatSupplier = { videoExtractor.getTrackFormat(videoTrackIndex) },
+            )
+            decoder.start()
 
             if (outputFile.exists()) outputFile.delete()
             outputFile.parentFile?.mkdirs()
@@ -145,9 +143,14 @@ class GpuFrameInterpolator(private val context: Context) {
             val slotFrameIndices = intArrayOf(-1, -1)
             var nextWriteSlot = 0
             var flowCachedPair = Pair(-1, -1)
-            var sceneCutCachedPair = Pair(-1, -1)
-            var sceneCutCachedFlag = false
+            var flowCachedScale = config.flowScale
+            var madCachedPair = Pair(-1, -1)
+            var madCachedValue = 1f
             var sceneCutsSkipped = 0
+            var staticFramesSkipped = 0
+            var lastRecordedStaticPair = Pair(-1, -1)
+            var lastRecordedCutPair = Pair(-1, -1)
+            var lastReportedScale = thermalGuard.currentFlowScale
 
             val decoderInfo = MediaCodec.BufferInfo()
             val encoderInfo = MediaCodec.BufferInfo()
@@ -192,29 +195,30 @@ class GpuFrameInterpolator(private val context: Context) {
                 while (!decoderDone) {
                     if (isCancelled()) throw CancellationException("Render cancelled by user.")
 
-                    if (!extractorDone) {
-                        val inIdx = decoder.dequeueInputBuffer(5_000L)
-                        if (inIdx >= 0) {
-                            val inBuf = decoder.getInputBuffer(inIdx)!!
-                            val sampleSize = videoExtractor.readSampleData(inBuf, 0)
-                            val samplePts = videoExtractor.sampleTime
-                            if (sampleSize < 0 || (trimEndUs > 0 && samplePts > trimEndUs + 200_000L)) {
-                                decoder.queueInputBuffer(
-                                    inIdx,
-                                    0,
-                                    0,
-                                    0L,
-                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM,
-                                )
-                                extractorDone = true
-                            } else {
-                                decoder.queueInputBuffer(inIdx, 0, sampleSize, samplePts, 0)
-                                videoExtractor.advance()
-                            }
+                    var fedCount = 0
+                    while (!extractorDone && fedCount < 4) {
+                        val inIdx = decoder.dequeueInputBuffer(0L)
+                        if (inIdx < 0) break
+                        val inBuf = decoder.getInputBuffer(inIdx)!!
+                        val sampleSize = videoExtractor.readSampleData(inBuf, 0)
+                        val samplePts = videoExtractor.sampleTime
+                        if (sampleSize < 0 || (trimEndUs > 0 && samplePts > trimEndUs + 200_000L)) {
+                            decoder.queueInputBuffer(
+                                inIdx,
+                                0,
+                                0,
+                                0L,
+                                MediaCodec.BUFFER_FLAG_END_OF_STREAM,
+                            )
+                            extractorDone = true
+                        } else {
+                            decoder.queueInputBuffer(inIdx, 0, sampleSize, samplePts, 0)
+                            videoExtractor.advance()
                         }
+                        fedCount++
                     }
 
-                    val outIdx = decoder.dequeueOutputBuffer(decoderInfo, 10_000L)
+                    val outIdx = decoder.dequeueOutputBuffer(decoderInfo, 2_000L)
                     if (outIdx >= 0) {
                         val isEos = (decoderInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0
                         val beforeTrim = decoderInfo.presentationTimeUs < trimStartUs - 5_000L
@@ -235,6 +239,16 @@ class GpuFrameInterpolator(private val context: Context) {
                                 )
                                 slotFrameIndices[targetSlot] = decodedCount
                                 decodedCount++
+                                val prevSlot = 1 - targetSlot
+                                if ((config.staticSkipEnabled || config.sceneCutEnabled) &&
+                                    slotFrameIndices[prevSlot] >= 0
+                                ) {
+                                    shaders.scheduleFrameMad(
+                                        slotA = prevSlot,
+                                        slotB = targetSlot,
+                                        pairKey = Pair(slotFrameIndices[prevSlot], slotFrameIndices[targetSlot]),
+                                    )
+                                }
                                 return true
                             }
                         }
@@ -255,6 +269,7 @@ class GpuFrameInterpolator(private val context: Context) {
 
             for (i in 0 until totalOutFrames) {
                 if (isCancelled()) throw CancellationException("Render cancelled by user.")
+                val frameStartNs = System.nanoTime()
 
                 val p = i.toDouble() * ratio.toDouble()
                 val n = floor(p).toInt()
@@ -275,26 +290,38 @@ class GpuFrameInterpolator(private val context: Context) {
                     shaders.renderBlitSlotToScreen(slotB)
                 } else {
                     val pairKey = Pair(slotFrameIndices[slotA], slotFrameIndices[slotB])
-                    val isSceneCut = if (config.sceneCutEnabled) {
-                        if (sceneCutCachedPair != pairKey) {
-                            val sad = shaders.computeSceneCutSad(slotA, slotB)
-                            sceneCutCachedFlag = sad >= config.sceneCutThreshold
-                            sceneCutCachedPair = pairKey
-                            if (sceneCutCachedFlag) {
-                                sceneCutsSkipped++
-                            }
+                    val mad = if (config.staticSkipEnabled || config.sceneCutEnabled) {
+                        if (madCachedPair != pairKey) {
+                            madCachedValue = shaders.computeFrameMad(slotA, slotB, pairKey)
+                            madCachedPair = pairKey
                         }
-                        sceneCutCachedFlag
+                        madCachedValue
                     } else {
-                        false
+                        0.5f
                     }
 
-                    if (isSceneCut) {
+                    val isStaticPair = config.staticSkipEnabled && mad <= config.staticSkipThreshold
+                    val isSceneCut = !isStaticPair && config.sceneCutEnabled && mad >= config.sceneCutThreshold
+
+                    if (isStaticPair) {
+                        if (lastRecordedStaticPair != pairKey) {
+                            staticFramesSkipped++
+                            lastRecordedStaticPair = pairKey
+                        }
+                        shaders.renderBlitSlotToScreen(slotA)
+                    } else if (isSceneCut) {
+                        if (lastRecordedCutPair != pairKey) {
+                            sceneCutsSkipped++
+                            lastRecordedCutPair = pairKey
+                        }
                         shaders.renderBlitSlotToScreen(slotA)
                     } else {
-                        if (flowCachedPair != pairKey) {
-                            shaders.estimateFlow(slotA, slotB)
+                        val effectiveScale = thermalGuard.currentFlowScale
+                        lastReportedScale = effectiveScale
+                        if (flowCachedPair != pairKey || flowCachedScale != effectiveScale) {
+                            shaders.estimateFlow(slotA, slotB, effectiveScale)
                             flowCachedPair = pairKey
+                            flowCachedScale = effectiveScale
                         }
                         shaders.renderInterpolatedToScreen(slotA, slotB, t)
                     }
@@ -304,8 +331,9 @@ class GpuFrameInterpolator(private val context: Context) {
                 eglSurface.setPresentationTimeNs(ptsUs * 1000L)
                 eglSurface.swapBuffers()
                 drainEncoder(endOfStream = false)
+                thermalGuard.reportFrameWorkDuration(System.nanoTime() - frameStartNs)
 
-                if (i == 0 || i == totalOutFrames - 1 || i % 4 == 0) {
+                if (i == 0 || i == totalOutFrames - 1 || i % 8 == 0) {
                     val elapsedMs = (System.currentTimeMillis() - startClockMs).coerceAtLeast(1L)
                     val done = i + 1
                     val fpsSpeed = (done * 1000f) / elapsedMs.toFloat()
@@ -319,6 +347,8 @@ class GpuFrameInterpolator(private val context: Context) {
                             elapsedMs = elapsedMs,
                             etaMs = etaMs,
                             sceneCutsDetected = sceneCutsSkipped,
+                            staticFramesSkipped = staticFramesSkipped,
+                            activeFlowScale = lastReportedScale,
                         )
                     )
                 }
@@ -343,9 +373,12 @@ class GpuFrameInterpolator(private val context: Context) {
                 outHeight = outH,
                 totalFrames = totalOutFrames,
                 sceneCutsSkipped = sceneCutsSkipped,
+                staticFramesSkipped = staticFramesSkipped,
+                effectiveFlowScale = lastReportedScale,
                 renderDurationMs = System.currentTimeMillis() - startClockMs,
             )
                 } finally {
+                    runCatching { thermalGuard?.close() }
                     runCatching { decoder?.stop() }
                     runCatching { decoder?.release() }
                     runCatching { encoder?.stop() }
@@ -397,6 +430,73 @@ class GpuFrameInterpolator(private val context: Context) {
             if (mime.startsWith(mimePrefix)) return i
         }
         return -1
+    }
+
+    private fun configureEncoderWithTurboFallback(
+        outW: Int,
+        outH: Int,
+        config: InterpolationConfig,
+    ): MediaCodec {
+        val attempts = listOf(480, 240, 0, -1)
+        var lastError: Throwable? = null
+        for (operatingRate in attempts) {
+            val codec = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            val format = MediaFormat.createVideoFormat(
+                MediaFormat.MIMETYPE_VIDEO_AVC,
+                outW,
+                outH,
+            ).apply {
+                setInteger(
+                    MediaFormat.KEY_COLOR_FORMAT,
+                    MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface,
+                )
+                setInteger(MediaFormat.KEY_BIT_RATE, config.bitrateMbps * 1_000_000)
+                setInteger(MediaFormat.KEY_FRAME_RATE, config.targetFps.roundToInt().coerceIn(12, 240))
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                if (operatingRate >= 0) {
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                }
+                if (operatingRate > 0) {
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
+                }
+            }
+            try {
+                codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                return codec
+            } catch (t: Throwable) {
+                lastError = t
+                runCatching { codec.release() }
+            }
+        }
+        throw lastError ?: IllegalStateException("Unable to configure video encoder.")
+    }
+
+    private fun configureDecoderWithTurboFallback(
+        inputMime: String,
+        surface: android.view.Surface,
+        formatSupplier: () -> MediaFormat,
+    ): MediaCodec {
+        val attempts = listOf(480, 240, 0, -1)
+        var lastError: Throwable? = null
+        for (operatingRate in attempts) {
+            val codec = MediaCodec.createDecoderByType(inputMime)
+            val format = formatSupplier().apply {
+                if (operatingRate >= 0) {
+                    setInteger(MediaFormat.KEY_PRIORITY, 0)
+                }
+                if (operatingRate > 0) {
+                    setInteger(MediaFormat.KEY_OPERATING_RATE, operatingRate)
+                }
+            }
+            try {
+                codec.configure(format, surface, null, 0)
+                return codec
+            } catch (t: Throwable) {
+                lastError = t
+                runCatching { codec.release() }
+            }
+        }
+        throw lastError ?: IllegalStateException("Unable to configure video decoder.")
     }
 
     private fun computeOutputSize(

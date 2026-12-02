@@ -13,6 +13,7 @@ import com.example.engine.DiagnosticFormatter
 import com.example.engine.GpuFrameInterpolator
 import com.example.engine.VideoInspector
 import com.example.model.AppErrorEvent
+import com.example.model.FlowScale
 import com.example.model.InterpolationConfig
 import com.example.model.ModelProfile
 import com.example.model.PreviewViewMode
@@ -48,7 +49,9 @@ data class StudioUiState(
     val viewMode: PreviewViewMode = PreviewViewMode.SPLIT,
     val targetFps: Float = 60f,
     val modelProfile: ModelProfile = ModelProfile.V4_25_STUDIO,
-    val halfResFlow: Boolean = false,
+    val flowScale: FlowScale = FlowScale.HALF,
+    val staticSkipEnabled: Boolean = true,
+    val staticSkipThreshold: Float = 0.008f,
     val sceneCutEnabled: Boolean = true,
     val sceneCutThreshold: Float = 0.28f,
     val resolutionPreset: ResolutionPreset = ResolutionPreset.SOURCE,
@@ -80,7 +83,9 @@ data class StudioUiState(
                 trimEndMs = trimEndMs,
                 targetFps = targetFps,
                 modelProfile = modelProfile,
-                halfResFlow = halfResFlow,
+                flowScale = flowScale,
+                staticSkipEnabled = staticSkipEnabled,
+                staticSkipThreshold = staticSkipThreshold,
                 sceneCutEnabled = sceneCutEnabled,
                 sceneCutThreshold = sceneCutThreshold,
                 resolutionPreset = resolutionPreset,
@@ -144,7 +149,11 @@ class StudioViewModel(
                     meta.sourceFps < 61f -> 120f
                     else -> (meta.sourceFps * 2f).coerceAtMost(240f)
                 }
-                val isHighRes = min(meta.width, meta.height) >= 1080
+                val defaultScale = if (min(meta.width, meta.height) >= 1080) {
+                    FlowScale.HALF
+                } else {
+                    FlowScale.FULL
+                }
                 _playheadMs.value = 0L
                 _uiState.update {
                     it.copy(
@@ -153,7 +162,7 @@ class StudioViewModel(
                         trimStartMs = 0L,
                         trimEndMs = meta.durationMs,
                         targetFps = defaultTarget.roundToInt().toFloat(),
-                        halfResFlow = isHighRes,
+                        flowScale = defaultScale,
                         preserveAudio = meta.hasAudio,
                         isPlaying = true,
                     )
@@ -257,10 +266,28 @@ class StudioViewModel(
         }
     }
 
-    fun setHalfResFlow(enabled: Boolean) {
+    fun setFlowScale(scale: FlowScale) {
         _uiState.update {
             it.copy(
-                halfResFlow = enabled,
+                flowScale = scale,
+                previewClipUri = null,
+            )
+        }
+    }
+
+    fun setStaticSkipEnabled(enabled: Boolean) {
+        _uiState.update {
+            it.copy(
+                staticSkipEnabled = enabled,
+                previewClipUri = null,
+            )
+        }
+    }
+
+    fun setStaticSkipThreshold(threshold: Float) {
+        _uiState.update {
+            it.copy(
+                staticSkipThreshold = threshold.coerceIn(0.002f, 0.030f),
                 previewClipUri = null,
             )
         }
